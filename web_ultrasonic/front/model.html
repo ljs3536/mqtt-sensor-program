@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="ko">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>초음파 진단모델 관리</title>
+    <script>
+        (function () {
+            var theme = localStorage.getItem("sensor-theme") || "white";
+            document.documentElement.setAttribute("data-theme", theme);
+        })();
+    </script>
+    <link rel="stylesheet" href="/static/style.css?v=32" />
+    <link rel="stylesheet" href="/static/theme.css?v=14" />
+    <style>
+        /* 페이지 전용 스타일: 공통 CSS는 변경하지 않는다. */
+        .diagnosis { padding: 12px 18px 20px; }
+        .diagnosis h1 { font-size: 21px; margin: 0 0 12px; }
+        .diagnosis .card { margin: 0; min-width: 0; padding: 10px 12px 12px; }
+        .diagnosis .card h2 { font-size: 16px; margin: 0 0 8px; }
+        .diagnosis-layout { display: grid; grid-template-columns: minmax(490px, 35fr) minmax(0, 65fr); gap: 10px; align-items: stretch; }
+        .diagnosis-left, .diagnosis-right { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+        .diagnosis input, .diagnosis select, .diagnosis button { height: 34px; }
+        .diagnosis input:not([type="checkbox"]), .diagnosis select { min-width: 0; width: 100%; padding: 0 7px; }
+        .diagnosis label { font-size: 12px; white-space: nowrap; }
+        /* 조회부: 4개 행 전체에서 동일한 1:2:1:2 열을 공유한다. */
+        .search-grid { display: grid; grid-template-columns: minmax(76px, 1fr) minmax(0, 2fr) minmax(60px, 1fr) minmax(0, 2fr); gap: 6px 8px; align-items: center; }
+        .search-grid .range-separator { text-align: center; }
+        .search-grid input[type="datetime-local"] { font-size: 12px; padding: 0 4px; }
+        .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+        .actions button { min-width: 76px; }
+        /* 모델 설정: 동일한 너비의 세 열, 각각 두 줄. */
+        .model-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+        .model-col { display: grid; grid-template-rows: repeat(2, 34px); gap: 6px; min-width: 0; align-items: center; }
+        .model-col + .model-col { border-left: 1px solid #d5dee8; padding-left: 12px; }
+        .model-field { display: grid; grid-template-columns: 62px minmax(0, 1fr); align-items: center; gap: 6px; min-width: 0; }
+        .model-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; align-items: center; }
+        .model-pair .model-field { grid-template-columns: auto minmax(0, 1fr); }
+        .window-field { grid-template-columns: 92px minmax(0, 1fr); }
+        .selected-info { margin: 0 0 10px; color: #5d6e80; font-size: 12px; }
+        /* 수신 목록은 좌측의 남는 높이를 채우고 내부에서 스크롤한다. */
+        .reception-card { flex: 1; display: flex; flex-direction: column; }
+        .section-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+        .diagnosis .section-head h2 { margin: 0; }
+        .table-wrap { border: 1px solid #d5dee8; border-radius: 7px; overflow: auto; }
+        .reception-card .table-wrap { max-height: 440px; }
+        .diagnosis table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12px; font-variant-numeric: tabular-nums; }
+        .diagnosis th, .diagnosis td { padding: 7px 4px; text-align: center; border-bottom: 1px solid #dce5ee; border-right: 1px solid #dce5ee; white-space: nowrap; }
+        .diagnosis th:last-child, .diagnosis td:last-child { border-right: 0; }
+        .diagnosis tbody tr:last-child td { border-bottom: 0; }
+        .diagnosis th { background: #e5ebf2; color: #1e3348; position: sticky; top: 0; z-index: 1; }
+        .diagnosis td { background: #fff; }
+        .diagnosis tbody tr[data-id] { cursor: pointer; }
+        .diagnosis tbody tr[data-id]:hover td, .diagnosis tbody tr.selected td { background: #d8e9fa; }
+        .diagnosis td.abnormal { color: #dc2626; font-weight: 700; }
+        .diagnosis td.empty { padding: 16px 6px; color: #64748b; }
+        .pagination { display: flex; gap: 4px; margin-top: 8px; }
+        .pagination button { height: 28px; min-width: 30px; padding: 0 7px; }
+        .chart-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+        .diagnosis .chart-toolbar h2 { margin: 0; }
+        .chart-tools { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+        .chart-tools label { flex-direction: row; align-items: center; gap: 4px; }
+        .chart-tools input { max-width: 70px; }
+        .chart-tools select { width: 95px; }
+        .chart-tools button { height: 30px; padding: 0 10px; }
+        .diagnosis .plot { height: clamp(130px, 16vh, 210px); background: white; border-radius: 4px; }
+        .model-list .section-head button { height: 30px; }
+        .preview-note { color: #64748b; font-size: 11px; margin: 7px 0 0; text-align: right; }
+        html[data-theme="gray"] .diagnosis th { background: #dfe6ea; color: #2c3338; }
+        html[data-theme="gray"] .diagnosis td { background: #eef3f6; }
+        html[data-theme="gray"] .diagnosis tr.selected td { background: #fbe9dc; }
+        html[data-theme="dark"] .diagnosis th { background: #333; color: #e6e6e6; }
+        html[data-theme="dark"] .diagnosis td { background: #242424; }
+        html[data-theme="dark"] .diagnosis tr.selected td, html[data-theme="dark"] .diagnosis tr[data-id]:hover td { background: #3a3028; }
+        html[data-theme="dark"] .diagnosis :is(th,td,.table-wrap,.model-col) { border-color: #444; }
+        html[data-theme="dark"] .diagnosis .selected-info, html[data-theme="dark"] .diagnosis .preview-note { color: #b5b5b5; }
+        html[data-theme="dark"] .diagnosis td.abnormal { color: #ff8a8a; }
+        html[data-theme="gray"] .diagnosis .plot { background: #111418; }
+        html[data-theme="dark"] .diagnosis .plot { background: #070707; }
+        @media(max-width: 1320px) { .model-grid { gap: 6px; } .model-col + .model-col { padding-left: 6px; } .model-field { grid-template-columns: auto minmax(0,1fr); } .model-pair { gap: 5px; } }
+        @media(max-width: 1100px) { .diagnosis-layout { grid-template-columns: 1fr; } }
+        @media(max-width: 650px) { .model-grid { grid-template-columns: 1fr; } .model-col + .model-col { border-left: 0; padding-left: 0; } .search-grid { grid-template-columns: 70px minmax(0,1fr) 60px minmax(0,1fr); } .table-wrap table { min-width: 440px; } header { overflow-x: auto; } header nav { white-space: nowrap; } }
+    </style>
+</head>
+<body>
+<header>
+    <strong class="brand">초음파 진단모델</strong>
+    <nav>
+        <a href="/">센서 현황</a>
+        <a href="/receiver">센서 수신 모니터</a>
+        <a href="/generator">데이터 분석 CSV</a>
+        <a href="/studio">센서 데이터 분석</a>
+        <a href="/dashboard">통계</a>
+        <a href="/diagnosis" class="active">진단모델</a>
+        <a href="/settings">설정</a>
+    </nav>
+</header>
+<main class="diagnosis">
+    <h1>초음파 진단모델 관리</h1>
+    <div class="diagnosis-layout">
+        <div class="diagnosis-left">
+            <section class="card">
+                <h2>수신 데이터 조회</h2>
+                <form id="searchForm">
+                    <div class="search-grid">
+                        <label for="sensor">센서</label>
+                        <select id="sensor">
+                            <option value="">센서를 선택하세요</option>
+                        </select>
+                        <label for="sensorType">종류</label>
+                        <select id="sensorType"><option>ULTRASONIC</option></select>
+                        <label for="startDate">기간</label>
+                        <input type="datetime-local" id="startDate" value="2026-11-29T00:00" />
+                        <span class="range-separator">~</span>
+                        <input type="datetime-local" id="endDate" aria-label="종료 일시" value="2026-11-30T23:59" />
+                        <label for="analysisYn">분석여부</label>
+                        <select id="analysisYn"><option value="">전체</option><option>Y</option><option>N</option></select>
+                        <label for="anomalyYn">이상여부</label>
+                        <select id="anomalyYn"><option value="">전체</option><option>Y</option><option>N</option></select>
+                        <label for="probMin">이상확률(%)</label>
+                        <input type="number" id="probMin" value="0" step="0.01" min="0" />
+                        <span class="range-separator">~</span>
+                        <input type="number" id="probMax" aria-label="이상확률 최댓값" value="100" step="0.01" min="0" />
+                    </div>
+                    <div class="actions"><button type="submit">검색</button><button type="reset" class="secondary">초기화</button></div>
+                </form>
+            </section>
+            <section class="card reception-card">
+                <div class="section-head"><h2>수신 목록</h2><span id="recordCount" class="hint" style="margin:0">총 0건</span></div>
+                <div class="table-wrap">
+                    <table>
+                        <colgroup><col style="width:7%"><col style="width:33%"><col style="width:14%"><col style="width:10%"><col style="width:17%"><col style="width:19%"></colgroup>
+                        <thead><tr><th><input type="checkbox" id="selectAll" aria-label="현재 페이지 전체 선택" /></th><th>수신일시</th><th>분석여부</th><th>이상</th><th>이상(first)</th><th>이상확률(%)</th></tr></thead>
+                        <tbody id="receptionBody"></tbody>
+                    </table>
+                </div>
+                <div id="receptionPages" class="pagination"></div>
+            </section>
+        </div>
+        <div class="diagnosis-right">
+            <section class="card">
+                <h2>모델 생성 및 추론</h2>
+                <p class="selected-info" id="selectedInfo">선택 데이터 0건 | 초음파 센서 01 (ULTRASONIC)</p>
+                <div class="model-grid">
+                    <div class="model-col">
+                        <div class="model-field"><label for="modelType">모델</label><select id="modelType"><option>CNN</option></select></div>
+                        <div class="model-field"><label for="learningRate">학습률</label><input id="learningRate" type="number" value="0.00005" step="0.00001" min="0" /></div>
+                    </div>
+                    <div class="model-col">
+                        <div class="model-field"><label for="modelName">모델명</label><input id="modelName" placeholder="모델명을 입력하세요." /></div>
+                        <div class="model-pair"><div class="model-field"><label for="support">Support</label><input id="support" type="number" value="5" min="1" /></div><div class="model-field"><label for="query">Query</label><input id="query" type="number" value="8" min="1" /></div></div>
+                    </div>
+                    <div class="model-col">
+                        <div class="model-pair"><div class="model-field"><label for="filter">필터</label><input id="filter" type="number" value="20" min="1" /></div><div class="model-field"><label for="epochs">반복</label><input id="epochs" type="number" value="50" min="1" /></div></div>
+                        <div class="model-field window-field"><label for="modelWindow">모델 Window</label><select id="modelWindow"><option>Hann</option><option>Hamming</option><option>Blackman</option><option>Rectangular</option></select></div>
+                    </div>
+                </div>
+                <div class="actions"><button class="go" id="trainButton">모델 생성</button><button id="inferButton">추론</button></div>
+            </section>
+            <section class="card chart-card">
+                <div class="chart-toolbar"><h2>RAW 데이터</h2><div class="chart-tools"><label>최소<input id="rawMin" type="number" placeholder="Min" /></label><label>최대<input id="rawMax" type="number" placeholder="Max" /></label><button id="rawApply">적용</button><button id="rawReset" class="secondary">초기화</button></div></div>
+                <div class="plot"><canvas id="rawChart"></canvas></div>
+            </section>
+            <section class="card chart-card">
+                <div class="chart-toolbar"><h2>FFT 주파수 분석</h2><div class="chart-tools"><label>Window<select id="fftWindow"><option>Hann</option><option>Hamming</option><option>Blackman</option><option>Rectangular</option></select></label><label>Size<select id="fftSize"><option>8192</option><option>4096</option><option>2048</option></select></label><label>최소<input id="fftMin" type="number" placeholder="Min" /></label><label>최대<input id="fftMax" type="number" placeholder="Max" /></label><button id="fftApply">적용</button><button id="fftReset" class="secondary">초기화</button></div></div>
+                <div class="plot"><canvas id="fftChart"></canvas></div>
+            </section>
+            <section class="card model-list">
+                <div class="section-head"><h2>모델 목록</h2><span>0건</span><button class="stop" id="deleteModel">삭제</button><button class="secondary" id="historyButton">추론이력</button></div>
+                <div class="table-wrap"><table><colgroup><col style="width:7%"><col style="width:8%"><col style="width:12%"><col style="width:39%"><col style="width:14%"><col style="width:20%"></colgroup><thead><tr><th>선택</th><th>번호</th><th>종류</th><th>이름</th><th>상태</th><th>임계치</th></tr></thead><tbody><tr><td colspan="6" class="empty">생성된 진단모델이 없습니다.</td></tr></tbody></table></div>
+                <div class="pagination"><button class="secondary" disabled>«</button><button class="secondary" disabled>‹</button><button aria-current="page">1</button><button class="secondary" disabled>›</button><button class="secondary" disabled>»</button></div>
+            </section>
+        </div>
+    </div>
+    <p class="preview-note">예시 데이터 · 화면 시안 (서버 미연동)</p>
+</main>
+<script src="/static/chart.umd.min.js"></script>
+<script>
+
+
+
+    // 화면 확인용 데이터. 실제 API 및 학습/추론 로직은 연결하지 않는다.
+    const $ = id => document.getElementById(id);
+    const times = ['04:19:07','04:19:05','04:18:55','04:18:35','02:23:46','02:23:44','02:22:40','02:22:30','02:21:15'];
+    const demoRows = Array.from({length:30}, (_,i) => ({id:i+1, date: i<9 ? '2026-11-30 '+times[i] : '2026-11-29 '+String(23-Math.floor((i-9)/2)).padStart(2,'0')+':'+(i%2?'30':'00')+':00', analysis:i===8?'N':'Y', anomaly:i===8?null:i===5?'Y':'N', first:i===8?null:i===5?1:0, probability:i===8?null:[.12,.08,.10,.09,.11,96.34,.07,.06][i%8]}));
+    let records = demoRows.slice(), page=1, selected=new Set([5]), activeId=5;
+    const pageSize=10;
+    function renderRows() {
+        const totalPages=Math.max(1,Math.ceil(records.length/pageSize));
+        page=Math.min(page,totalPages);
+        const visible=records.slice((page-1)*pageSize,page*pageSize);
+        $('recordCount').textContent=`총 ${records.length}건`;
+        $('receptionBody').innerHTML=visible.map(r=>`<tr data-id="${r.id}" class="${selected.has(r.id)?'selected':''}"><td><input type="checkbox" aria-label="데이터 ${r.id} 선택" ${selected.has(r.id)?'checked':''}></td><td>${r.date}</td><td>${r.analysis}</td><td class="${r.anomaly==='Y'?'abnormal':''}">${r.anomaly??'-'}</td><td class="${r.first===1?'abnormal':''}">${r.first??'-'}</td><td class="${r.anomaly==='Y'?'abnormal':''}">${r.probability==null?'-':r.probability.toFixed(2)}</td></tr>`).join('')||'<tr><td colspan="6" class="empty">수신 데이터가 없습니다.</td></tr>';
+        $('receptionBody').querySelectorAll('tr[data-id]').forEach(tr=>{
+            const id=Number(tr.dataset.id), checkbox=tr.querySelector('input');
+            tr.addEventListener('click', e=>{if(e.target===checkbox)return;activeId=id;drawCharts();});
+            checkbox.addEventListener('change',()=>{if(checkbox.checked){selected.add(id);activeId=id;}else selected.delete(id);renderRows();drawCharts();});
+        });
+        $('selectAll').checked=visible.length>0&&visible.every(r=>selected.has(r.id));
+        $('selectAll').indeterminate=visible.some(r=>selected.has(r.id))&&!$('selectAll').checked;
+        $('selectedInfo').textContent=`선택 데이터 ${selected.size}건 | 초음파 센서 01 (ULTRASONIC)`;
+        const p=$('receptionPages');p.replaceChildren();
+        const add=(text,target,disabled=false,active=false)=>{const b=document.createElement('button');b.type='button';b.textContent=text;b.className=active?'':'secondary';b.disabled=disabled;if(active)b.setAttribute('aria-current','page');b.onclick=()=>{page=target;renderRows();};p.append(b);};
+        add('«',1,page===1);add('‹',page-1,page===1);for(let n=1;n<=totalPages;n++)add(n,n,false,n===page);add('›',page+1,page===totalPages);add('»',totalPages,page===totalPages);
+    }
+    $('selectAll').onchange=e=>{records.slice((page-1)*pageSize,page*pageSize).forEach(r=>e.target.checked?selected.add(r.id):selected.delete(r.id));renderRows();};
+    // $('searchForm').onsubmit=e=>{e.preventDefault();const a=$('startDate').value,b=$('endDate').value,lo=$('probMin').value,hi=$('probMax').value;if(a&&b&&a>b||lo!==''&&hi!==''&&Number(lo)>Number(hi)){alert('조회 범위를 확인하세요.');return;} records=demoRows.filter(r=>{const d=r.date.replace(' ','T').slice(0,16);return (!a||d>=a)&&(!b||d<=b)&&(!$('analysisYn').value||r.analysis===$('analysisYn').value)&&(!$('anomalyYn').value||r.anomaly===$('anomalyYn').value)&&(r.probability==null?(!lo||Number(lo)===0)&&(!hi||Number(hi)===100): (lo===''||r.probability>=Number(lo))&&(hi===''||r.probability<=Number(hi)));});selected.clear();activeId=records[0]?.id??null;page=1;renderRows();drawCharts();};
+    // $('searchForm').onreset=()=>{setTimeout(()=>{records=demoRows.slice();page=1;selected.clear();activeId=records[0].id;renderRows();drawCharts();},0);};
+    const bounds={raw:{},fft:{}};
+    let charts=[];
+    function drawCharts(){
+        if(typeof Chart==='undefined')return;
+        charts.forEach(c=>c.destroy());charts=[];
+        const dark=document.documentElement.dataset.theme!=='white';
+        const seed=activeId||0;
+        const raw=activeId==null?[]:Array.from({length:1300},(_,i)=>({x:i*20/1299,y:.12*Math.sin(i*2.8+seed)+.05*Math.sin(i*.17)*Math.cos(i*1.7)+.035*Math.sin(i*5.73)}));
+        const fft=activeId==null?[]:Array.from({length:1001},(_,i)=>({x:i*100,y:.002*Math.abs(Math.sin(i*3.7))+.11*Math.exp(-((i-180)**2)/5)+.35*Math.exp(-((i-400)**2)/4)+.09*Math.exp(-((i-610)**2)/6)}));
+        [["raw",raw,"시간 (ms)","진폭"],["fft",fft,"주파수 (Hz)","크기"]].forEach(([key,data,xTitle,yTitle])=>{
+            charts.push(new Chart($(key+'Chart'),{type:'line',data:{datasets:[{data,borderColor:dark?'#68b8f6':'#1f77b4',borderWidth:1,pointRadius:0,tension:0}]},options:{responsive:true,maintainAspectRatio:false,animation:false,plugins:{legend:{display:false}},scales:{x:{type:'linear',min:bounds[key].min,max:bounds[key].max,title:{display:true,text:xTitle,color:dark?'#b5b5b5':'#3e5164'},ticks:{color:dark?'#b5b5b5':'#64748b'},grid:{color:dark?'#333':'#e2e8f0'}},y:{title:{display:true,text:yTitle,color:dark?'#b5b5b5':'#3e5164'},ticks:{color:dark?'#b5b5b5':'#64748b'},grid:{color:dark?'#333':'#e2e8f0'}}}}}));
+        });
+    }
+    ['raw','fft'].forEach(key=>{$(key+'Apply').onclick=()=>{const a=$(key+'Min').value,b=$(key+'Max').value;if(a!==''&&b!==''&&Number(a)>=Number(b)){alert('최소값은 최대값보다 작아야 합니다.');return;}bounds[key]={min:a===''?undefined:Number(a),max:b===''?undefined:Number(b)};drawCharts();};$(key+'Reset').onclick=()=>{$(key+'Min').value='';$(key+'Max').value='';bounds[key]={};drawCharts();};});
+    ['fftWindow','fftSize'].forEach(id=>$(id).onchange=()=>{alert('화면 시안입니다. 실제 FFT 재계산은 서버 연동 후 구현합니다.');});
+    ['trainButton','inferButton','deleteModel','historyButton'].forEach(id=>$(id).onclick=()=>alert('화면 시안입니다. 해당 기능은 서버 연동 후 사용할 수 있습니다.'));
+    window.addEventListener('sensor-theme',drawCharts);
+    renderRows();drawCharts();
+
+
+    document.addEventListener("DOMContentLoaded", function () {
+        // 날짜 설정
+        setDefaultDates();
+
+        // 기기 정보 호출
+        loadDevices();
+    });
+
+</script>
+<script src="/static/theme.js"></script>
+<script src="/static/model.js"></script>
+</body>
+</html>
