@@ -1,0 +1,602 @@
+<!-- 센서 수신 모니터. 그래프는 RAW와 FFT 두 개. 설정 블록은 그래프 위에 두고 PIEZO와 MEMS를 나란히 둔다. -->
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <title>센서 수신 모니터</title>
+    <script>
+      (function () {
+        var theme = localStorage.getItem("sensor-theme") || "white";
+        document.documentElement.setAttribute("data-theme", theme);
+      })();
+    </script>
+    <link rel="stylesheet" href="/static/style.css?v=35" />
+    <link rel="stylesheet" href="/static/theme.css?v=16" />
+  </head>
+  <body>
+    <header>
+      <strong class="brand">센서 수신 모니터</strong>
+      <nav>
+        <a href="/">센서 현황</a>
+        <a class="active" href="/receiver">센서 수신 모니터</a>
+        <a href="/generator">데이터 분석 CSV</a>
+        <a href="/studio">센서 데이터 분석</a>
+        <a href="/dashboard">통계</a>
+        <a href="/settings">설정</a>
+      </nav>
+    </header>
+    <main>
+      <!--
+        연결 줄: 브로커 연결과 수신 상태. 이 페이지의 목적(데이터가 잘 들어오는지)이 바로 보이게
+        상태 표시를 오른쪽에 크게 둔다. 그래프 장치와 전체 보기는 그래프 카드로 옮겼다.
+      -->
+      <section class="card mon-conn">
+        <div class="conn-bar">
+          <div class="row conn-fields">
+            <label>Broker<input id="host" value="127.0.0.1" /></label>
+            <label>Port<input id="port" class="w-port" value="1883" /></label>
+            <label
+              >구독 Topic(s)<input id="topic" class="w-topic" value="V/#,D/#"
+            /></label>
+            <!-- 구독 QoS(수신기 V057과 같음, 기본 1). 현재 설정 조회도 이 QoS. 설정 적용·START·STOP은 늘 QoS 1 -->
+            <label
+              >QoS
+              <select
+                id="qos"
+                title="구독과 현재 설정 조회에 쓰는 QoS. 센서 명령(설정 적용·START·STOP)은 늘 QoS 1"
+              >
+                <option value="0">0</option>
+                <option value="1" selected>1</option>
+                <option value="2">2</option>
+              </select>
+            </label>
+            <button type="button" id="connect">연결</button>
+            <button type="button" class="secondary" id="disconnect">
+              연결 해제
+            </button>
+          </div>
+          <div class="conn-state">
+            <label class="check csv-toggle"
+              ><input id="csvEnabled" type="checkbox" checked /><span
+                >CSV 저장</span
+              ></label
+            >
+            <span id="linkStatus" class="pill off">DISCONNECTED</span>
+          </div>
+        </div>
+        <div class="conn-notes">
+          <p id="connInfo" class="hint conn-info"></p>
+          <p class="hint">
+            구독 Topic은 콤마로 여러 개 지정 · 설정 Topic S/# 는 자동으로 함께
+            구독
+          </p>
+          <p id="csvInfo" class="hint">
+            CSV 체크 시 연결 중 수신 데이터를 data_csv_web 에 저장합니다(DB에는
+            항상 저장).
+          </p>
+        </div>
+      </section>
+
+      <div class="mon-grid">
+        <!-- 수신 MAC: 들어온 MAC을 칩으로 보여 준다. 체크한 MAC이 센서 명령의 대상이다. -->
+        <section class="card mon-macs">
+          <div class="mon-title">
+            <h2>수신 MAC <small>dvicMacAddr</small></h2>
+            <div class="mon-title-tools">
+              <span id="macCount" class="stats">0개 선택</span>
+              <button type="button" class="secondary" id="selectAll">
+                전체 선택
+              </button>
+              <button type="button" class="secondary" id="clearMacs">
+                선택 해제
+              </button>
+            </div>
+          </div>
+          <div id="macs" class="macs"></div>
+          <p id="commandInfo" class="hint">
+            MQTT: 선택한 각 MAC의 S/{MAC} retained 설정을 갱신
+          </p>
+        </section>
+
+        <!-- 센서 명령: 측정 설정 → 대상 → 동작 → 보낸 JSON → 표시 이름 순서 -->
+        <section class="card mon-cmd">
+          <div class="mon-title">
+            <h2>센서 명령 <small>S/{MAC} retain</small></h2>
+          </div>
+          <div class="cmd-grid">
+            <label
+              >종류
+              <select id="sensor">
+                <option>ADXL</option>
+                <option>PIEZO</option>
+                <option value="ULTRASONIC">초음파</option>
+              </select>
+            </label>
+            <label class="vib-only">주기(s)<input id="period" value="1" /></label>
+            <div class="fsn-field vib-only">
+              <label>Fs + N<select id="profile"></select></label>
+              <!-- 직접 입력(2026-11-24): 관리자·개발자 시험용. 목록에 없는 Fs·N 조합을 보낸다. 값 검사는 서버(custom_profile). -->
+              <label
+                class="fsn-check"
+                title="목록에 없는 Fs·N 조합을 직접 보냅니다(개발·시험용). MEMS Fs는 25·50·100·200·400·800·1600·3200 Hz만, N은 16~65536."
+              >
+                <input type="checkbox" id="customFsn" /> 직접 입력
+              </label>
+              <div class="fsn-custom" id="fsnCustom" hidden>
+                <label
+                  >Fs (Hz)<input id="customRate" inputmode="numeric"
+                /></label>
+                <label>N<input id="customCount" inputmode="numeric" /></label>
+              </div>
+            </div>
+            <label class="vib-only"
+              >센서 타입
+              <select id="sensorType">
+                <option value="0">0</option>
+                <option value="1">1</option>
+                <option value="2" selected>2</option>
+                <option value="3">3</option>
+                <option value="4">4</option>
+              </select>
+              <span id="sensorTypeDesc" class="field-note">2: MEMS normal</span>
+            </label>
+            <label class="vib-only"
+              >G Range
+              <select id="gRange">
+                <option>2</option>
+                <option>4</option>
+                <option>8</option>
+                <option selected>16</option>
+              </select>
+            </label>
+            <label class="vib-only">게인<input id="piezoGain" value="30" disabled /></label>
+            <!--
+              초음파 MODE 명령(2026-12-01 web_mqtt, 수신기 V070 · 패킷 규격 '초음파 신규').
+              MODE 0 운영(주기 60초 이상) / 1 데이터 수집(COMMPATH 0 MQTT, 1 MQTT+시리얼).
+              MODE 2(시리얼 전용)는 규격상 "서버에서는 나오면 안 됨"이라 웹에 두지 않는다.
+              '설정 적용'으로 대상 MAC 1대에만 retain으로 보낸다. START·STOP은 숨긴다.
+            -->
+            <label class="ultra-only" hidden
+              >MODE
+              <select id="ultraMode">
+                <option value="0" selected>0 운영</option>
+                <option value="1">1 데이터 수집</option>
+              </select>
+            </label>
+            <label class="ultra-only" id="ultraCommField" hidden
+              >COMMPATH
+              <select id="ultraCommpath">
+                <option value="0" selected>0 MQTT</option>
+                <option value="1">1 MQTT + 시리얼</option>
+              </select>
+            </label>
+            <label class="ultra-only" hidden>주기(s)<input id="ultraPeriod" value="600" inputmode="numeric" /></label>
+            <p class="ultra-only field-note ultra-note" id="ultraNote" hidden>운영: 60초(1분) 이상 · Rev 2 센서 · 대상 MAC 1대</p>
+          </div>
+          <label class="cmd-target"
+            >MAC 직접 입력
+            <input
+              id="manualMac"
+              placeholder="목록에 아직 없는 센서 MAC (감지 전)"
+            />
+          </label>
+          <div class="cmd-actions">
+            <button type="button" class="go vib-only" id="start">START</button>
+            <button type="button" class="stop vib-only" id="stop">STOP</button>
+            <button type="button" id="apply">설정 적용</button>
+            <button type="button" class="secondary" id="query">
+              현재 설정 조회
+            </button>
+          </div>
+          <!--
+            보낼 JSON / 현재 retain (2026-11-27). 탭 두 개가 한 자리를 나눠 써서 카드 높이를 크게 늘리지 않는다.
+            - 보낼 JSON: 위 칸 값으로 서버가 만든 '설정 적용' JSON(칸을 바꾸면 자동으로 다시 채움). 직접 고쳐서
+              'JSON 그대로 보내기'로 보낼 수 있다. 고친 뒤에는 칸을 바꿔도 덮어쓰지 않는다('칸 값으로 다시 채우기').
+            - 현재 retain: MAC을 하나만 고르면 그 MAC의 S/{MAC} retain 값과 받은 시각(읽기 전용).
+            스크립트는 static/monitor-json.js.
+          -->
+          <div class="cmd-section cmd-json">
+            <div class="json-head">
+              <div class="json-tabs" role="tablist" aria-label="JSON 보기">
+                <button type="button" role="tab" class="json-tab active" data-json-tab="send" aria-selected="true">보낼 JSON</button>
+                <button type="button" role="tab" class="json-tab" data-json-tab="retain" aria-selected="false">현재 retain<i id="retainDot" class="json-dot" hidden></i></button>
+              </div>
+              <span id="jsonMeta" class="json-meta"></span>
+            </div>
+            <div class="json-pane" data-json-pane="send" role="tabpanel">
+              <textarea id="rawJson" class="json-edit" spellcheck="false" autocomplete="off" aria-label="보낼 JSON"></textarea>
+              <div class="json-foot">
+                <span id="rawNote" class="json-note"></span>
+                <button type="button" class="link-btn" id="rawReset" hidden>칸 값으로 다시 채우기</button>
+                <button type="button" class="secondary" id="sendRaw">JSON 그대로 보내기</button>
+              </div>
+            </div>
+            <div class="json-pane" data-json-pane="retain" role="tabpanel" hidden>
+              <pre id="retainJson" class="json-view"></pre>
+              <div class="json-foot">
+                <span id="retainNote" class="json-note"></span>
+                <button type="button" class="secondary" id="retainToSend" disabled>보낼 JSON으로 가져오기</button>
+              </div>
+            </div>
+          </div>
+          <div class="cmd-section">
+            <h3>표시 이름</h3>
+            <div class="cmd-name-row">
+              <label>대상 MAC<select id="nameMac"></select></label>
+              <label>이름<input id="deviceName" placeholder="A펌프1" /></label>
+              <button type="button" class="secondary" id="saveDeviceName">
+                이름 저장
+              </button>
+            </div>
+            <!-- 이름 저장 결과·오류만 보인다. 그 MAC의 설정 값은 위 '현재 retain' 탭에서 본다(2026-11-27). -->
+            <p id="nameStatus" class="hint" aria-live="polite"></p>
+          </div>
+        </section>
+      </div>
+
+      <details class="card" id="analysis">
+        <summary>그래프 설정</summary>
+        <p class="hint">
+          화면 표시만 바꿉니다. 저장 CSV와 수신 HEX는 그대로입니다.
+        </p>
+        <div class="row">
+          <label class="check"
+            ><input id="fftLogX" type="checkbox" /><span
+              >FFT X 로그</span
+            ></label
+          >
+          <label class="check"
+            ><input id="fftLogY" type="checkbox" /><span
+              >FFT Y 로그</span
+            ></label
+          >
+          <button type="button" class="secondary" id="fftCheck">
+            FFT 과정 / IFFT 검증
+          </button>
+        </div>
+        <div class="split">
+          <fieldset>
+            <legend>PIEZO 그래프 옵션 (수신기 방식 · 미리보기만 변경)</legend>
+            <div class="row">
+              <!-- PIEZO 표시 단위: MEMS처럼 RAW·FFT 따로(2026-11-25, 전에는 한 칸 piezoUnit). 기본 자동 가속도. 축 이름 "PIEZO 단위". -->
+              <label
+                >RAW 단위
+                <select id="piezoRaw">
+                  <option value="자동 (g/mg/µg)" selected>자동 가속도 (g/mg/µg)</option>
+                  <option value="Count">ADC (Count)</option>
+                  <option value="mV">전압 (mV)</option>
+                  <option value="g">가속도 (g)</option>
+                  <option value="mg">가속도 (mg)</option>
+                  <option value="µg">가속도 (µg)</option>
+                </select>
+              </label>
+              <label
+                >FFT 단위
+                <select id="piezoFft">
+                  <option value="자동 (g RMS)" selected>자동 가속도 (g RMS)</option>
+                  <option value="Count Peak">ADC (Count Peak)</option>
+                  <option value="mV Peak">전압 (mV Peak)</option>
+                  <option value="g Peak">가속도 (g Peak)</option>
+                  <option value="g RMS">가속도 (g RMS)</option>
+                  <option value="mm/s RMS">속도 (mm/s RMS)</option>
+                </select>
+              </label>
+              <label
+                >Vmax (V)<input id="piezoVmax" class="w-num" value="3.89"
+              /></label>
+              <label
+                >Amax<input id="piezoAmax" class="w-num" value="4096"
+              /></label>
+              <label
+                >감도 (mV/g)<input id="piezoSens" class="w-num" value="100"
+              /></label>
+              <label
+                >FFT 창
+                <select id="piezoWindow">
+                  <option selected>Blackman</option>
+                  <option>Hann</option>
+                  <option>Hamming</option>
+                  <option>Rectangular</option>
+                </select>
+              </label>
+              <!-- Window 보정: 수신기 V057과 같은 세 모드. 옆 글자는 서버가 계산한 실제 보정계수. -->
+              <label
+                >Window 보정
+                <select id="piezoWindowCorrection">
+                  <option>보정 없음</option>
+                  <option selected>진폭 보정</option>
+                  <option>에너지 보정</option>
+                </select>
+                <span id="piezoWindowFactor" class="field-note window-factor"
+                  >보정계수: 데이터 대기</span
+                >
+              </label>
+              <label
+                >Window N
+                <select id="piezoN">
+                  <option>전체</option>
+                  <option>1024</option>
+                  <option>2048</option>
+                  <option>4096</option>
+                  <option>8192</option>
+                </select>
+              </label>
+            </div>
+            <div id="piezoFilters"></div>
+          </fieldset>
+          <fieldset>
+            <legend>
+              MEMS(ADXL) 그래프 옵션 — 미리보기만 변경 / 송신 원본 유지
+            </legend>
+            <div class="row">
+              <label
+                >RAW 단위
+                <select id="adxlRaw">
+                  <option value="자동 (g/mg/µg)">자동 가속도 (g/mg/µg)</option>
+                  <option value="Count">ADC (Count)</option>
+                  <option value="g">가속도 (g)</option>
+                  <option value="mg">가속도 (mg)</option>
+                  <option value="µg">가속도 (µg)</option>
+                </select>
+              </label>
+              <label
+                >FFT 단위
+                <select id="adxlFft">
+                  <option value="자동 (g RMS)">자동 가속도 (g RMS)</option>
+                  <option value="Count Peak">ADC (Count Peak)</option>
+                  <option value="g Peak">가속도 (g Peak)</option>
+                  <option value="g RMS">가속도 (g RMS)</option>
+                  <option value="mm/s RMS">속도 (mm/s RMS)</option>
+                </select>
+              </label>
+              <label
+                >1 LSB = (g)<input
+                  id="adxlG"
+                  value="0.00390625"
+                  style="width: 120px"
+              /></label>
+              <label
+                >FFT Window
+                <select id="adxlWindow">
+                  <option>Rectangular</option>
+                  <option>Hann</option>
+                  <option>Hamming</option>
+                  <option selected>Blackman</option>
+                  <option>Blackman-Harris</option>
+                  <option>Flat Top</option>
+                  <option>Bartlett</option>
+                  <option>Kaiser</option>
+                </select>
+              </label>
+              <label
+                >Window N
+                <select id="adxlN">
+                  <option>전체</option>
+                  <option>1024</option>
+                  <option>2048</option>
+                  <option>4096</option>
+                  <option>8192</option>
+                </select>
+              </label>
+              <label
+                >Kaiser β<input id="adxlBeta" class="w-num" value="8.6"
+              /></label>
+              <label
+                >Window 보정
+                <select id="adxlWindowCorrection">
+                  <option>보정 없음</option>
+                  <option selected>진폭 보정</option>
+                  <option>에너지 보정</option>
+                </select>
+                <span id="adxlWindowFactor" class="field-note window-factor"
+                  >보정계수: 데이터 대기</span
+                >
+              </label>
+              <label class="check"
+                ><input id="gnOn" type="checkbox" checked /><span
+                  >gN</span
+                ></label
+              >
+              <label class="check"
+                ><input id="srssOn" type="checkbox" checked /><span
+                  >SRSS</span
+                ></label
+              >
+              <label
+                >한계값 (mm/s RMS)<input
+                  id="srssLimit"
+                  class="w-num"
+                  value="4.5"
+              /></label>
+              <button type="button" class="secondary" id="applySrssLimit">
+                적용
+              </button>
+              <label class="check"
+                ><input id="freqOn" type="checkbox" checked /><span
+                  >주파수 보정 ON</span
+                ></label
+              >
+              <label class="check"
+                ><input id="sensOn" type="checkbox" checked /><span
+                  >Sensitivity 보정 ON</span
+                ></label
+              >
+            </div>
+            <p id="adxlFftHint" class="hint">
+              FFT 단위를 바꾸면 스펙트럼 눈금만 바뀝니다. 속도는 mm/s RMS이고
+              RAW는 가속도입니다.
+            </p>
+            <div id="adxlFilters"></div>
+          </fieldset>
+        </div>
+        <!--
+          실시간 Welch PSD(수신기 V063). 센서별 표시·보정·필터 칸 뒤에 둔다(V062 순서).
+          켜면 아래 그래프가 FFT 대신 PSD가 되고, 계산은 FFT측 필터·Window를 그대로 쓴다.
+          단위: MEMS FFT 단위가 mm/s RMS면 속도 PSD, 그 밖은 가속도 PSD. 판정·단계·경고는 그래프 아래 'PSD 결과'.
+          수신기의 '연산 결과 CSV 자동 저장'은 아직 넣지 않았다(DB 저장 방식 논의 중, docs/V073-V063-반영-검토.md).
+        -->
+        <fieldset class="psd-live">
+          <legend>실시간 Welch PSD · 새 패킷 자동 분석</legend>
+          <div class="row">
+            <label class="check"
+              ><input id="monPsdOn" type="checkbox" /><span
+                >PSD ON (FFT 대신 표시)</span
+              ></label
+            >
+            <label
+              >구간 N
+              <select id="monPsdSegment">
+                <option>8192</option>
+                <option>4096</option>
+                <option>2048</option>
+                <option>1024</option>
+                <option selected>512</option>
+                <option>256</option>
+                <option>128</option>
+                <option>전체</option>
+              </select>
+            </label>
+            <label
+              >Overlap %<input
+                id="monPsdOverlap"
+                class="w-num"
+                type="number"
+                min="0"
+                max="95"
+                value="50"
+            /></label>
+            <label
+              >평균 목표<input
+                id="monPsdTarget"
+                class="w-num"
+                type="number"
+                min="1"
+                value="30"
+            /></label>
+          </div>
+          <p class="hint">
+            구간 N이 패킷 샘플 수보다 크면 패킷 전체를 한 구간으로 씁니다. 저장
+            CSV와 수신 HEX는 그대로입니다.
+          </p>
+        </fieldset>
+        <p id="formula" class="formula"></p>
+      </details>
+      <div id="fftCheckBox" class="fft-check" hidden>
+        <p class="fft-check-note hint"></p>
+        <label class="fft-check-axis-label"
+          >축
+          <select class="fft-check-axis"></select
+        ></label>
+        <pre class="fft-check-text"></pre>
+        <div class="fft-previews">
+          <div>
+            <p>② 양측 FFT</p>
+            <canvas class="two" width="520" height="110"></canvas>
+          </div>
+          <div>
+            <p>③ 단측 FFT</p>
+            <canvas class="one" width="520" height="110"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <section class="card">
+        <div class="graph-head">
+          <div>
+            <p class="hint">
+              휠: X·Y 확대 · 왼쪽 버튼 유지 + 휠: X축만 · 오른쪽 버튼 유지 + 휠:
+              Y축만 · 왼쪽 드래그: 이동 · 오른쪽 클릭: 메뉴
+            </p>
+            <div class="row">
+              <label
+                >그래프 장치<select id="device">
+                  <option value="">최근 수신</option>
+                </select></label
+              >
+              <button type="button" class="secondary" id="resetZoom">
+                그래프 전체 보기
+              </button>
+              <label
+                >축 대상
+                <select id="axisTarget">
+                  <option value="raw">RAW</option>
+                  <option value="fft">FFT</option>
+                </select>
+              </label>
+              <label class="check"
+                ><input id="lockX" type="checkbox" /><span
+                  >X축 고정</span
+                ></label
+              >
+              <label class="check"
+                ><input id="lockY" type="checkbox" /><span
+                  >Y축 고정</span
+                ></label
+              >
+              <label>X min<input id="xMin" class="w-num" /></label>
+              <label>X max<input id="xMax" class="w-num" /></label>
+              <label>Y min<input id="yMin" class="w-num" /></label>
+              <label>Y max<input id="yMax" class="w-num" /></label>
+              <button type="button" id="applyAxis">축 적용/고정</button>
+              <button type="button" class="secondary" id="autoAxis">
+                축 자동
+              </button>
+            </div>
+          </div>
+          <div id="info" class="save-notes">수신 대기</div>
+        </div>
+        <div class="grid">
+          <div class="chart-card">
+            <h2>RAW</h2>
+            <div class="plot"><canvas id="raw"></canvas></div>
+          </div>
+          <div class="chart-card">
+            <h2 id="fftCardTitle">FFT</h2>
+            <div class="plot"><canvas id="fft"></canvas></div>
+          </div>
+        </div>
+        <!-- PSD 결과(PSD ON일 때만): 판정, 경고(V061), 연산 단계 ①~⑥(V059). monitor-draw.js의 showPsd가 채운다. -->
+        <section id="monPsdResult" class="psd-result" hidden>
+          <div class="psd-summary">
+            <strong class="psd-title">PSD 결과</strong>
+            <span id="monPsdSrss" class="info-chip"
+              >XYZ 합성 SRSS: 분석 대기</span
+            >
+            <span id="monPsdLimit" class="info-chip">한계값: -</span>
+            <span id="monPsdJudge" class="psd-judge">판정: 분석 대기</span>
+          </div>
+          <p id="monPsdWarning" class="psd-warning" hidden></p>
+          <details class="psd-steps-fold">
+            <summary>PSD 연산 단계 · 현재 설정과 계산 결과</summary>
+            <pre id="monPsdSteps"></pre>
+          </details>
+        </section>
+      </section>
+
+      <section class="card">
+        <div class="between">
+          <h2>시스템 로그</h2>
+          <button type="button" class="secondary" id="clearLog">
+            로그 지우기
+          </button>
+        </div>
+        <p class="hint">
+          최근 200줄만 남습니다. 더 오래되면 앞줄부터 지워집니다.
+        </p>
+        <pre id="log"></pre>
+      </section>
+    </main>
+    <script src="/static/chart.umd.min.js"></script>
+    <script src="/static/hammer.min.js"></script>
+    <script src="/static/chartjs-plugin-zoom.min.js"></script>
+    <script src="/static/api.js?v=1"></script>
+    <script src="/static/graph.js?v=18"></script>
+    <script src="/static/filters.js?v=1"></script>
+    <script src="/static/monitor-draw.js?v=9"></script>
+    <script src="/static/monitor-api.js?v=13"></script>
+    <script src="/static/monitor-json.js?v=2"></script>
+    <script src="/static/monitor.js?v=26"></script>
+    <script src="/static/monitor-db.js?v=5"></script>
+    <script src="/static/theme.js?v=4"></script>
+  </body>
+</html>
