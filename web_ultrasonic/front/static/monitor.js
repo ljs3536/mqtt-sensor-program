@@ -1,0 +1,147 @@
+/* 수신 모니터 버튼과 서버 함수를 연결한다. */
+document.querySelector("#clearLog").onclick = () => {
+  fetch("/api/monitor/logs/clear", { method: "POST" }).then(() => refresh());
+};
+document.querySelector("#sensor").onchange = () => {
+  fillProfiles();
+  syncSensorType(true);
+};
+document.querySelector("#sensorType")?.addEventListener("change", () => syncSensorType(false));
+
+/*
+ * Fs + N 직접 입력(2026-11-24, 관리자·개발자 시험용). 체크하면 목록을 끄고 Fs·N 두 칸을 연다.
+ * 처음 열 때는 지금 목록에서 고른 값('3200 Hz + 8192')으로 채운다. 기억하지 않아 새로고침하면 목록으로 돌아간다.
+ * START·설정 적용·STOP(normal 복귀 설정)에 쓰인다. 값 검사는 서버가 한다(MEMS Fs는 센서 코드가 있는 값만, N 16~65536).
+ */
+function syncCustomFsn() {
+  const on = document.querySelector("#customFsn").checked;
+  const box = document.querySelector("#fsnCustom");
+  const select = document.querySelector("#profile");
+  box.hidden = !on;
+  select.disabled = on;
+  if (on) {
+    const match = /^(\d+)\s*Hz\s*\+\s*(\d+)/.exec(select.value || "");
+    const rate = document.querySelector("#customRate");
+    const count = document.querySelector("#customCount");
+    if (match && !rate.value) rate.value = match[1];
+    if (match && !count.value) count.value = match[2];
+  }
+}
+document.querySelector("#customFsn")?.addEventListener("change", syncCustomFsn);
+document.querySelector("#macs").onchange = (event) => {
+  const input = event.target;
+  if (!input.value) return;
+  if (input.checked) selectedMacs.add(input.value);
+  else selectedMacs.delete(input.value);
+  document.querySelector("#macCount").textContent = `${selectedMacs.size}개 선택`;
+};
+document.querySelector("#selectAll").onclick = () => {
+  document.querySelectorAll("#macs input").forEach((input) => {
+    input.checked = true;
+    selectedMacs.add(input.value);
+  });
+  document.querySelector("#macCount").textContent = `${selectedMacs.size}개 선택`;
+};
+document.querySelector("#clearMacs").onclick = () => {
+  selectedMacs.clear();
+  document.querySelectorAll("#macs input").forEach((input) => { input.checked = false; });
+  document.querySelector("#macCount").textContent = "0개 선택";
+};
+
+/**
+ * 브로커에 연결한다(CSV 저장 체크 포함). 서버는 이 주소와 CSV 체크를 기억해 두었다가
+ * '연결 해제'를 누르기 전까지는 서버가 다시 켜져도 같은 값으로 다시 연결한다(설정 화면의 수신 MQTT 칸은 없앰).
+ */
+document.querySelector("#connect").onclick = async () => {
+  const { response, data } = await postJson("/api/monitor/connect", {
+    host: host.value, port: Number(port.value), topic: topic.value,
+    qos: Number(document.querySelector("#qos").value),
+    csv_enabled: document.querySelector("#csvEnabled").checked,
+  });
+  if (!response.ok) alert(data.detail || "연결 실패");
+  else if (data.warning) alert(data.warning);
+  refresh();
+};
+document.querySelector("#disconnect").onclick = async () => {
+  if (!confirm("수신을 끊을까요? 끊는 동안 센서 데이터가 저장되지 않고, 서버가 다시 켜져도 자동으로 연결하지 않습니다.")) return;
+  const response = await fetch("/api/monitor/disconnect", { method: "POST" });
+  const data = await readJson(response).catch(() => ({}));
+  if (data.warning) alert(data.warning);
+  refresh();
+};
+document.querySelector("#analysis").addEventListener("change", () => {
+  if (ready) pushView().catch((error) => alert(error.message));
+});
+document.querySelector("#resetZoom").onclick = () => {
+  loosen(rawChart);
+  loosen(fftChart);
+  rawChart.update();
+  fftChart.update();
+};
+
+/** 보고 있는 장치의 SRSS 한계를 저장하고 그래프를 다시 그린다. */
+document.querySelector("#applySrssLimit").onclick = async () => {
+  const device = graphDevice || window._monitorDevice || document.querySelector("#manualMac").value.trim();
+  if (!device) {
+    alert("한계값을 저장할 장치 MAC이 없습니다.");
+    return;
+  }
+  const { response, data } = await postJson("/api/analysis/srss-limit", {
+    device, value: num(srssLimit.value, 4.5),
+  });
+  if (!response.ok) {
+    alert(data.detail || "SRSS 한계값 저장 실패");
+    return;
+  }
+  srssLimit.value = data.value;
+  pushView();
+};
+// 센서 타입 칸을 종류에 맞는 값으로 돌려놓는다(collection이면 PIEZO 3·MEMS 4, normal이면 1·2).
+function setSensorTypeBox(collection) {
+  if (!document.querySelector("#sensorType")) return;
+  sensorType.value = sensor.value === "PIEZO" ? (collection ? "3" : "1") : (collection ? "4" : "2");
+  syncSensorType(false);
+}
+// 수신기 V063과 같게(2026-11-23 결정):
+// - START: 센서 타입 칸과 상관없이 collection으로 시작한다(PIEZO 3, MEMS 4). 서버도 같은 값으로 바꿔 보낸다.
+//   보낸 뒤 칸도 3/4로 바꿔 지금 상태를 보이게 한다.
+// - STOP: SENSORTYPE 0 → retain 삭제 → normal(PIEZO 1, MEMS 2). 끝나면 칸을 normal로.
+// - 설정 적용: 고른 값 그대로. 0을 고르면 STOP과 같은 3단계를 밟고 칸을 normal로 돌린다.
+document.querySelector("#start").onclick = async () => {
+  if (await command("start")) setSensorTypeBox(true);
+};
+document.querySelector("#stop").onclick = async () => {
+  if (await command("stop")) setSensorTypeBox(false);
+};
+syncSensorType(false);
+document.querySelector("#apply").onclick = async () => {
+  const stopping = document.querySelector("#sensorType") && sensorType.value === "0";
+  if ((await command("apply")) && stopping) setSensorTypeBox(false);
+};
+document.querySelector("#query").onclick = () => command("query");
+document.querySelector("#device").onchange = () => { graphDevice = device.value; refresh(); };
+
+/** 고른 RAW가 FFT 후 IFFT로 복원되는지 서버에 묻고 결과 칸을 연다. */
+document.querySelector("#fftCheck").onclick = async () => {
+  const { response, data } = await postJson("/api/monitor/fft-check", { device: graphDevice });
+  if (!response.ok) {
+    GraphView.showFftCheck(document.querySelector("#fftCheckBox"), {
+      ok: false,
+      message: data.detail || "검증 실패",
+      note: "① 입력 → ② 양측 FFT → ③ 단측 FFT | ② 복소수 FFT → ④ IFFT 복원 · 평균 제거/SRSS/물리단위 보정은 검증 제외",
+    });
+    return;
+  }
+  GraphView.showFftCheck(document.querySelector("#fftCheckBox"), data);
+};
+
+loadDefaults()
+  .catch(() => {})
+  .then(() => pushView())
+  .catch(() => {})
+  .then(() => { ready = true; });
+// 연결 중일 때만 1초마다 최신 파형·로그·MAC 목록을 가져온다.
+// 연결이 끊긴 것을 본 조회 다음부터는 서버를 부르지 않는다.
+setInterval(() => {
+  if (monitorLive) refresh().catch(() => {});
+}, 1000);
