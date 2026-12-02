@@ -1,0 +1,66 @@
+/*
+ * 진단모델 관리(설정 > 진단모델 탭, 2026-12-02). 스크립트: static/model-manage.js.
+ * 공통 style.css를 바꾸지 않도록 .mm 안에서만 쓴다.
+ */
+.mm { display: grid; grid-template-columns: minmax(0, 55fr) minmax(0, 45fr); gap: 10px; align-items: start; }
+.mm .card { margin: 0; min-width: 0; padding: 10px 12px 12px; }
+.mm .card h2 { font-size: 16px; margin: 0 0 8px; }
+.mm h3 { font-size: 13px; margin: 0 0 6px; color: #1e3348; }
+/* 공통 style.css의 label은 세로(column)라 여기서는 가로로(글자 옆에 입력 칸). */
+.mm label { flex-direction: row; align-items: center; gap: 6px; white-space: nowrap; font-size: 12px; }
+.mm input, .mm select, .mm button { height: 30px; }
+.mm .section-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.mm .section-head .spacer { flex: 1; }
+.mm .section-head h2 { margin: 0; }
+.mm .count { font-size: 12px; color: #5d6e80; }
+.mm .table-wrap { border: 1px solid #d5dee8; border-radius: 7px; overflow: auto; max-height: 560px; }
+.mm table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12px; font-variant-numeric: tabular-nums; }
+.mm th, .mm td { padding: 7px 4px; text-align: center; border-bottom: 1px solid #dce5ee; border-right: 1px solid #dce5ee; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mm th:last-child, .mm td:last-child { border-right: 0; }
+.mm tbody tr:last-child td { border-bottom: 0; }
+.mm th { background: #e5ebf2; color: #1e3348; position: sticky; top: 0; z-index: 1; }
+.mm td { background: #fff; }
+.mm td.name { text-align: left; }
+.mm td.empty { padding: 16px 6px; color: #64748b; white-space: normal; }
+.mm td.abnormal, .mm .verdict.bad { color: #dc2626; font-weight: 700; }
+.mm tbody tr[data-id] { cursor: pointer; }
+.mm tbody tr[data-id]:hover td { background: #eef5fc; }
+.mm tbody tr.active td { background: #d8e9fa; }
+.mm .chart-note { color: #64748b; font-size: 11px; margin: 4px 0 0; }
+.mm .detail-empty { color: #64748b; font-size: 13px; padding: 30px 0; text-align: center; }
+.mm .detail-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.mm .detail-title h2 { margin: 0; }
+.mm .info-grid { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 5px 10px; font-size: 12px; margin: 8px 0 0; }
+.mm .info-grid dt { color: #5d6e80; }
+.mm .info-grid dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.mm .box { border: 1px solid #d5dee8; border-radius: 8px; padding: 8px 10px; margin-top: 10px; }
+.mm .inline-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+.mm .inline-row input:not([type="checkbox"]) { width: 130px; }
+.mm .inline-row input.name-input { width: 240px; max-width: 100%; }
+.mm .inline-row select { width: auto; min-width: 180px; }
+.mm .stat-chips { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.mm .stat-chip { font-size: 12px; padding: 2px 8px; border-radius: 10px; background: #eef2f6; }
+.mm .stat-chip.bad { background: #fee2e2; color: #991b1b; }
+.mm .active-badge { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 8px; background: #dcfce7; color: #166534; }
+.mm .default-tag { display: inline-block; font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 6px; background: #e0f2fe; color: #0369a1; margin-right: 4px; }
+.mm .plot { height: 220px; background: white; border-radius: 4px; position: relative; }
+.mm .plot[hidden] { display: none; }
+.mm .actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.mm .actions .grow { flex: 1; font-size: 12px; }
+.mm .result[data-tone="bad"] { color: #dc2626; font-weight: 700; }
+.mm .result[data-tone="ok"] { color: #15803d; font-weight: 700; }
+html[data-theme="gray"] .mm th { background: #dfe6ea; color: #2c3338; }
+html[data-theme="gray"] .mm td { background: #eef3f6; }
+html[data-theme="gray"] .mm tr.active td { background: #fbe9dc; }
+html[data-theme="gray"] .mm .plot { background: #111418; }
+html[data-theme="dark"] .mm th { background: #333; color: #e6e6e6; }
+html[data-theme="dark"] .mm td { background: #242424; }
+html[data-theme="dark"] .mm tr.active td, html[data-theme="dark"] .mm tr[data-id]:hover td { background: #3a3028; }
+html[data-theme="dark"] .mm :is(th, td, .table-wrap, .box) { border-color: #444; }
+html[data-theme="dark"] .mm :is(.chart-note, .count, .info-grid dt) { color: #b5b5b5; }
+html[data-theme="dark"] .mm h3 { color: #e6e6e6; }
+html[data-theme="dark"] .mm td.abnormal, html[data-theme="dark"] .mm .verdict.bad { color: #ff8a8a; }
+html[data-theme="dark"] .mm .stat-chip { background: #333; }
+html[data-theme="dark"] .mm .plot { background: #070707; }
+@media (max-width: 1100px) { .mm { grid-template-columns: 1fr; } }
+@media (max-width: 650px) { .mm table { min-width: 600px; } }

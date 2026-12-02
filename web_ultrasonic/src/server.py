@@ -23,7 +23,8 @@ from web_ultrasonic.src.routes.model import router as model_router
 from web_ultrasonic.src.routes.monitor import router as monitor_router
 from web_ultrasonic.src.routes.pages import router as pages_router
 from web_ultrasonic.src.routes.site import router as site_router
-from web_ultrasonic.src.runtime import model_service, monitor, store
+from web_ultrasonic.src.routes.stats import router as stats_router
+from web_ultrasonic.src.runtime import model_service, monitor, store, ultra_stats
 from web_ultrasonic.src.site_watch import start_site_watch
 
 app = FastAPI(title="sensor-program-ultrasonic")
@@ -34,9 +35,12 @@ app.include_router(analysis_router)
 app.include_router(db_router)
 app.include_router(site_router)
 app.include_router(model_router)  # 초음파 진단모델(/api/model/*)
+app.include_router(stats_router)  # 초음파 매시간 통계(/api/stats/*)
 
 # 실시간 자동 추론 워커(수신 스레드와 분리된 큐 스레드). 이름이 등록된 초음파 패킷이 저장되면 추론한다.
 model_service.start_worker(monitor.log)
+# 초음파 매시간 통계 스케줄러(매시 정각 뒤 1분 안 증분 집계, 최초 시작 시 미집계분 자동 처리).
+ultra_stats.start_hourly_scheduler()
 # 센서 상태가 바뀔 때마다 기록(센서 현황 '최근 알림', 카드의 '3시간째 끊김'). 1분마다, 수신 중일 때만.
 start_site_watch(store, monitor)
 # 마지막 연결이 '연결' 상태였으면 그 MQTT 값으로 수신을 시작한다.

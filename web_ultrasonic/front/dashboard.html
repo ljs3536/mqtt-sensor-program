@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>초음파 통계</title>
+    <script>
+      (function () {
+        var theme = localStorage.getItem("sensor-theme") || "white";
+        document.documentElement.setAttribute("data-theme", theme);
+      })();
+    </script>
+    <link rel="stylesheet" href="/static/style.css?v=37" />
+    <link rel="stylesheet" href="/static/theme.css?v=14" />
+    <style>
+      .dash-wrap { padding: 14px 18px 28px; display: flex; flex-direction: column; gap: 12px; }
+      .dash-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+      .dash-top h1 { margin: 0; font-size: 21px; }
+      .dash-meta { font-size: 12px; color: #5d6e80; margin: 4px 0 0; }
+      .dash-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+      .seg { display: inline-flex; gap: 3px; background: #e7eef5; border-radius: 8px; padding: 3px; }
+      .seg button {
+        background: transparent; color: #234055; box-shadow: none; height: 30px;
+        padding: 0 12px; font-weight: 700; font-size: 13px; border-radius: 6px;
+      }
+      .seg button.active { background: #fff; color: #1e3348; box-shadow: 0 1px 2px rgba(20, 40, 60, 0.14); }
+      .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+      .kpi { background: #fff; border: 1px solid #d5dee8; border-radius: 8px; padding: 10px 14px; }
+      .kpi .k-label { font-size: 12px; color: #5d6e80; margin-bottom: 4px; }
+      .kpi .k-val { font-size: 20px; font-weight: 800; color: #1c2833; font-variant-numeric: tabular-nums; }
+      .kpi .k-sub { font-size: 12px; color: #5d6e80; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+      .bar-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+      .bar-head h2 { margin: 0; font-size: 16px; }
+      .bar-chart { display: flex; align-items: flex-end; gap: 14px; overflow-x: auto; padding: 10px 6px 4px; min-height: 210px; }
+      .bar-col {
+        flex: 0 0 112px; display: flex; flex-direction: column; align-items: center; cursor: pointer;
+        padding: 6px 4px; border-radius: 8px; transition: background 0.15s;
+      }
+      .bar-col:hover { background: rgba(31, 106, 165, 0.08); }
+      .bar-val { font-size: 12px; font-weight: 800; color: #1c2833; margin-bottom: 4px; font-variant-numeric: tabular-nums; }
+      .bar-track {
+        width: 44px; height: 128px; background: #eef3f8; border-radius: 6px 6px 2px 2px;
+        display: flex; align-items: flex-end; overflow: hidden; border: 1px solid #d5dee8;
+      }
+      .bar-fill { width: 100%; background: linear-gradient(180deg, #1f77b4, #145388); border-radius: 4px 4px 0 0; transition: height 0.25s; }
+      .bar-fill.peak { background: linear-gradient(180deg, #d97706, #b45309); }
+      .bar-fill.mid { background: linear-gradient(180deg, #0d9488, #0f766e); }
+      .bar-name { font-size: 12px; font-weight: 700; color: #1c2833; margin-top: 6px; text-align: center; max-width: 108px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bar-mac { font-size: 10px; color: #64748b; text-align: center; max-width: 108px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+      .sensor-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(460px, 1fr)); gap: 12px; }
+      .sensor-card {
+        background: #fff; border: 1px solid #d5dee8; border-radius: 8px; padding: 12px 14px;
+        display: flex; flex-direction: column; gap: 10px; transition: box-shadow 0.2s, border-color 0.2s;
+      }
+      .sensor-card.focus { border-color: #dc2626; box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.22); }
+      .sc-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+      .sc-title { cursor: pointer; min-width: 0; }
+      .sc-title strong { display: block; font-size: 15px; color: #1c2833; }
+      .sc-title small { display: block; font-size: 11px; color: #5d6e80; margin-top: 2px; word-break: break-all; }
+      .sc-actions { display: flex; gap: 6px; flex-shrink: 0; }
+      .sc-actions button { height: 28px; padding: 0 10px; font-size: 12px; }
+
+      .sc-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+      .sc-pill { background: #f4f7fa; border: 1px solid #dce5ee; border-radius: 6px; padding: 6px 8px; }
+      .sc-pill span { display: block; font-size: 11px; color: #5d6e80; }
+      .sc-pill b { display: block; font-size: 14px; color: #1c2833; margin-top: 2px; font-variant-numeric: tabular-nums; }
+      .sc-pill small { display: block; font-size: 10px; color: #64748b; }
+
+      .band-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; font-size: 11px; }
+      .band-box { border-left: 3px solid #1f77b4; background: #f8fafc; padding: 4px 8px; border-radius: 0 5px 5px 0; }
+      .band-box.mid { border-left-color: #0d9488; }
+      .band-box.high { border-left-color: #7c3aed; }
+      .band-box span { display: block; color: #5d6e80; }
+      .band-box b { font-size: 13px; color: #1c2833; font-variant-numeric: tabular-nums; }
+
+      .mini-charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+      .mini-box { border: 1px solid #e2e8f0; border-radius: 6px; padding: 6px 8px; background: #fff; }
+      .mini-box h4 { margin: 0 0 4px; font-size: 11px; color: #5d6e80; font-weight: 700; }
+      .mini-plot { height: 135px; position: relative; }
+
+      .empty-box { padding: 24px; text-align: center; color: #64748b; font-size: 13px; }
+
+      /* 자세히 보기 모달 */
+      .modal-bg {
+        position: fixed; inset: 0; background: rgba(15, 23, 42, 0.55); z-index: 1000;
+        display: flex; align-items: center; justify-content: center; padding: 16px;
+      }
+      .modal-bg[hidden] { display: none; }
+      .modal-card {
+        background: #fff; border-radius: 10px; width: min(1080px, 100%); max-height: 90vh;
+        display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.3);
+      }
+      .modal-head {
+        display: flex; align-items: center; justify-content: space-between; gap: 10px;
+        padding: 12px 16px; border-bottom: 1px solid #d5dee8;
+      }
+      .modal-head h3 { margin: 0; font-size: 17px; }
+      .modal-body { padding: 12px 16px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+      .modal-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+      .modal-plot { height: 280px; position: relative; border: 1px solid #d5dee8; border-radius: 6px; padding: 8px; background: #fff; }
+      .modal-table-wrap { border: 1px solid #d5dee8; border-radius: 6px; max-height: 260px; overflow: auto; }
+      .modal-table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+      .modal-table th, .modal-table td { padding: 6px 8px; text-align: right; border-bottom: 1px solid #e2e8f0; white-space: nowrap; }
+      .modal-table th:first-child, .modal-table td:first-child { text-align: left; }
+      .modal-table th { background: #e5ebf2; color: #1e3348; position: sticky; top: 0; }
+
+      /* 테마 대응 */
+      html[data-theme="gray"] .seg button.active { color: #c45c12; }
+      html[data-theme="dark"] .dash-meta,
+      html[data-theme="dark"] .kpi .k-label,
+      html[data-theme="dark"] .kpi .k-sub,
+      html[data-theme="dark"] .sc-title small,
+      html[data-theme="dark"] .sc-pill span,
+      html[data-theme="dark"] .sc-pill small,
+      html[data-theme="dark"] .band-box span,
+      html[data-theme="dark"] .mini-box h4,
+      html[data-theme="dark"] .bar-mac { color: #a8b3bf; }
+      html[data-theme="dark"] .kpi,
+      html[data-theme="dark"] .sensor-card,
+      html[data-theme="dark"] .modal-card { background: #222; border-color: #3a3a3a; }
+      html[data-theme="dark"] .kpi .k-val,
+      html[data-theme="dark"] .bar-val,
+      html[data-theme="dark"] .bar-name,
+      html[data-theme="dark"] .sc-title strong,
+      html[data-theme="dark"] .sc-pill b,
+      html[data-theme="dark"] .band-box b { color: #f1f5f9; }
+      html[data-theme="dark"] .seg { background: #2d2d2d; }
+      html[data-theme="dark"] .seg button { color: #b5b5b5; }
+      html[data-theme="dark"] .seg button.active { background: #404040; color: #f0a05a; }
+      html[data-theme="dark"] .bar-track,
+      html[data-theme="dark"] .sc-pill,
+      html[data-theme="dark"] .band-box { background: #2b2b2b; border-color: #3f3f3f; }
+      html[data-theme="dark"] .mini-box,
+      html[data-theme="dark"] .modal-plot { background: #141414; border-color: #3a3a3a; }
+      html[data-theme="dark"] .modal-head,
+      html[data-theme="dark"] .modal-table-wrap,
+      html[data-theme="dark"] .modal-table th,
+      html[data-theme="dark"] .modal-table td { border-color: #3f3f3f; }
+      html[data-theme="dark"] .modal-table th { background: #303030; color: #e6e6e6; }
+
+      @media (max-width: 720px) {
+        .sensor-grid { grid-template-columns: 1fr; }
+        .mini-charts { grid-template-columns: 1fr; }
+        .sc-stats { grid-template-columns: 1fr; }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <strong class="brand">초음파 통계</strong>
+      <nav>
+        <a href="/">센서 현황</a>
+        <a href="/receiver">센서 수신 모니터</a>
+        <a href="/model">진단모델</a>
+        <a class="active" href="/dashboard">통계</a>
+        <a href="/settings">설정</a>
+      </nav>
+    </header>
+    <main class="dash-wrap">
+      <section class="card">
+        <div class="dash-top">
+          <div>
+            <h1>초음파 매시간 통계 (추정 dB SPL)</h1>
+            <p class="dash-meta" id="dashMeta">통계를 불러오는 중…</p>
+          </div>
+          <div class="dash-controls">
+            <div class="seg" id="periodSeg" role="tablist" aria-label="조회 기간">
+              <button type="button" data-period="24h" class="active">24시간</button>
+              <button type="button" data-period="7d">7일</button>
+              <button type="button" data-period="30d">30일</button>
+              <button type="button" data-period="all">전체</button>
+            </div>
+            <button type="button" class="secondary" id="refreshNow" title="아직 집계되지 않은 새 패킷을 지금 즉시 집계합니다">지금 집계</button>
+            <button type="button" class="secondary" id="rebuildAll" title="현재 dB SPL 보정값 기준으로 전체 패킷을 다시 집계합니다">전체 재계산</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="kpi-grid" id="kpiGrid"></section>
+
+      <section class="card">
+        <div class="bar-head">
+          <h2>센서별 추정 dB SPL 비교 (높은 순)</h2>
+          <div class="seg" id="barMetricSeg" role="tablist" aria-label="비교 지표">
+            <button type="button" data-metric="overall_db" class="active">① 전체 합산 dB</button>
+            <button type="button" data-metric="peak_db_max">② 최대 피크 dB</button>
+            <button type="button" data-metric="band_mid_db">③ 핵심 누출 대역(35~50 kHz)</button>
+          </div>
+        </div>
+        <div id="barChart" class="bar-chart"></div>
+      </section>
+
+      <section class="sensor-grid" id="sensorGrid"></section>
+    </main>
+
+    <!-- 자세히 보기 모달 -->
+    <div class="modal-bg" id="detailModal" hidden>
+      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+        <div class="modal-head">
+          <div>
+            <h3 id="modalTitle">센서 상세 통계</h3>
+            <p class="dash-meta" id="modalSub"></p>
+          </div>
+          <button type="button" class="secondary" id="modalClose">닫기 ×</button>
+        </div>
+        <div class="modal-body">
+          <div class="modal-bar">
+            <div class="seg" id="modalMetricSeg">
+              <button type="button" data-view="overall" class="active">①·② 합산 / 피크 dB SPL</button>
+              <button type="button" data-view="bands">③ 주파수 대역별 dB</button>
+              <button type="button" data-view="freq">② 피크 주파수 (kHz)</button>
+            </div>
+            <div class="dash-controls">
+              <div class="seg" id="modalPeriodSeg">
+                <button type="button" data-period="24h">24시간</button>
+                <button type="button" data-period="7d">7일</button>
+                <button type="button" data-period="30d">30일</button>
+                <button type="button" data-period="all">전체</button>
+              </div>
+              <div class="seg" id="modalBucketSeg">
+                <button type="button" data-bucket="hour">시간별</button>
+                <button type="button" data-bucket="day">일별</button>
+              </div>
+            </div>
+          </div>
+          <div class="modal-plot"><canvas id="modalCanvas"></canvas></div>
+          <div class="modal-table-wrap">
+            <table class="modal-table">
+              <thead>
+                <tr>
+                  <th>시각</th>
+                  <th>패킷</th>
+                  <th>합산 dB(평균)</th>
+                  <th>합산 dB(최대)</th>
+                  <th>피크 dB(평균)</th>
+                  <th>피크 dB(최대)</th>
+                  <th>피크 kHz</th>
+                  <th>25~35 kHz</th>
+                  <th>35~50 kHz</th>
+                  <th>50~88.8 kHz</th>
+                </tr>
+              </thead>
+              <tbody id="modalTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script src="/static/chart.umd.min.js"></script>
+    <script src="/static/api.js?v=1"></script>
+    <script src="/static/theme.js?v=5"></script>
+    <script src="/static/dashboard.js?v=1"></script>
+  </body>
+</html>

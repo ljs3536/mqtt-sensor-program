@@ -25,13 +25,19 @@ import numpy as np
 
 SETTING_KEY = "ultrasonic_db"
 DEFAULT_OFFSET_DB = 63.4
+# 기본 주파수 보정(2026-12-02): Knowles SPW0878LR5H-1 데이터시트 Figure 7(NM) 곡선 기반 13점 (45 kHz = 0 dB).
+DEFAULT_CORRECTIONS = [
+    [25.0, 15.8], [30.0, 13.8], [35.0, 9.3], [40.0, 5.8], [45.0, 0.0],
+    [50.0, 4.8], [55.0, 10.8], [59.0, 14.3], [62.0, 11.8], [65.0, 12.8],
+    [70.0, 14.3], [75.0, 15.8], [80.0, 16.8],
+]
 MAX_CORRECTION_POINTS = 200
 UNIT_LABEL = "추정 dB SPL"
 
 
 def default_config():
-    """기본 설정: 기준 상수 63.4, 주파수 보정 없음."""
-    return {"offset_db": DEFAULT_OFFSET_DB, "corrections": []}
+    """기본 설정: 기준 상수 63.4, Knowles SPW0878LR5H-1 NM 기본 보정 13점."""
+    return {"offset_db": DEFAULT_OFFSET_DB, "corrections": [list(p) for p in DEFAULT_CORRECTIONS]}
 
 
 def clean_config(value):
@@ -65,9 +71,12 @@ def clean_config(value):
 
 
 def load(store):
-    """저장된 설정(없거나 깨졌으면 기본값)."""
+    """저장된 설정(아직 저장한 적이 없거나 깨졌으면 기본값)."""
     try:
-        return clean_config(store.get_setting(SETTING_KEY) or {})
+        saved = store.get_setting(SETTING_KEY)
+        if not isinstance(saved, dict) or not saved:
+            return default_config()
+        return clean_config(saved)
     except Exception:
         return default_config()
 

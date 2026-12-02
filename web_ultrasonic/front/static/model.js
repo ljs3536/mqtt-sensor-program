@@ -1,13 +1,20 @@
 /*
- * 초음파 진단모델 화면(/model, 2026-12-02). 화면 설명은 model.html 맨 위 주석.
+ * 초음파 진단모델 화면(/model). 2026-12-02 탭 2개(데이터 확인 · 추론 테스트). 화면 설명은 model.html 맨 위 주석.
+ * 모델 관리(이름·실시간 적용·임계치·삭제)는 설정 > 진단모델(/settings#models, static/model-manage.js)로 옮겼다.
  *
- * 상태
- * - checked: 학습에 쓸 패킷 id(Set). 페이지를 넘겨도, 다시 검색해도 같은 센서면 유지한다. 센서를 바꾸면 비운다.
- * - activeId: 마지막으로 누른 줄 = 그래프에 그린 패킷 = 추론 대상.
- * - modelId: 모델 목록에서 고른 모델(라디오).
+ * 구성
+ * - PacketList(prefix): 두 탭이 같이 쓰는 '조회 폼 + 수신 목록' 부품. 센서·기간·실시간 추론·판정·점수로 조회하고,
+ *   줄 클릭 = 활성(그래프), 체크 = 선택(페이지를 넘겨도 유지), 머리 체크박스 = 조회 결과 전체 선택(모든 페이지, 서버 ids=1).
+ * - dList(데이터 확인): 체크 = 학습 데이터 → '이 데이터로 모델 만들기' 모달.
+ * - tList(추론 테스트): 고른 모델(testModel)의 마지막 테스트 결과 칸. 1건/체크한 데이터 추론, 테스트 이력(수동만).
+ * - 설정 > 진단모델에서 넘어오면 sessionStorage 'model-goto' {tab, mac, model_id, train_of}를 한 번 읽어 맞춘다.
  */
 const $ = (id) => document.getElementById(id);
-const state = { page: 1, checked: new Set(), activeId: null, modelId: null, models: [], rows: [] };
+const OVERLAY_MAX = 8;   // 데이터 확인 겹쳐 그리기 최대 건수
+const BATCH_MAX = 200;   // 추론 테스트 체크한 데이터 추론 최대 건수
+const TRAIN_MAX = 500;   // 서버 MAX_TRAIN_PACKETS와 같다
+const COLORS = ["#2563eb", "#16a34a", "#9333ea", "#0891b2", "#ca8a04", "#db2777", "#4b5563", "#65a30d"];
+const app = { tab: "data", devices: [], cache: new Map(), fresh: new Set(), stop: false, models: [], modelId: null, detail: null, testModels: [] };
 
 /* ---------------- 공통 ---------------- */
 async function getJson(url) {
@@ -23,188 +30,26 @@ function setLine(box, text, tone) {
   box.textContent = text || "";
   box.dataset.tone = tone || "";
 }
-
-/* ---------------- 차트 ----------------
- * 데이터 분석 화면과 같은 graph.js(GraphView)를 쓴다(2026-12-02): 휠 확대(왼쪽 버튼+휠 X만, 오른쪽 버튼+휠 Y만),
- * 왼쪽 드래그 이동, 왼쪽 클릭 값 고정(빈 곳 클릭 해제), 오른쪽 클릭 메뉴, 위 축 조작 줄(축 대상·X/Y 고정·범위 입력).
- */
-function makeChart(id, yTitle) {
-  const chart = GraphView.chart(id);
-  GraphView.axes(chart, "Frequency (kHz)", yTitle);
-  if (window.SensorTheme) window.SensorTheme.watch(chart);
-  return chart;
+function verdictHtml(anomaly) {
+  if (anomaly == null) return "-";
+  return anomaly ? '<span class="verdict bad">이상</span>' : '<span class="verdict ok">정상</span>';
 }
-const magChart = makeChart("magChart", "FFT 크기 M (센서 원본)");
-const dbChart = makeChart("dbChart", "추정 dB SPL");
-GraphView.bindAxisBar({ mag: magChart, db: dbChart });
-
-/** 새 데이터를 그리기 전에 확대를 푼다. X·Y 고정을 켠 축은 그 범위를 그대로 둔다(분석 화면 loosen과 같음). */
-function loosen(target) {
-  const kept = {};
-  ["x", "y"].forEach((axis) => {
-    const locked = axis === "x" ? target.$lockX : target.$lockY;
-    const scale = target.options.scales[axis] || {};
-    if (locked && Number.isFinite(scale.min) && Number.isFinite(scale.max)) kept[axis] = [scale.min, scale.max];
-  });
-  if (typeof target.resetZoom === "function") {
-    try {
-      target.resetZoom("none");
-    } catch (_error) {
-      /* zoom 플러그인이 아직 준비되지 않음 */
-    }
-  }
-  Object.entries(kept).forEach(([axis, [min, max]]) => {
-    target.options.scales[axis].min = min;
-    target.options.scales[axis].max = max;
-  });
-}
-$("resetZoom").onclick = () => [magChart, dbChart].forEach((chart) => {
-  chart.$lockX = false;
-  chart.$lockY = false;
-  loosen(chart);
-  chart.update("none");
-  $("axisTarget").dispatchEvent(new Event("change"));
-});
-
-function drawPacket(data) {
-  const points = (ys) => data.freq_khz.map((x, i) => ({ x, y: ys[i] })).filter((p) => p.y != null);
-  magChart.data.datasets = [{ label: "FFT 크기 M", borderColor: "#c05b13", data: points(data.magnitude) }];
-  dbChart.data.datasets = [{ label: data.db_label || "추정 dB SPL", borderColor: "#1f77b4", data: points(data.db_spl) }];
-  [magChart, dbChart].forEach((chart) => {
-    GraphView.clearPin(chart); // 다른 패킷이면 고정한 점을 푼다
-    loosen(chart);
-    chart.update("none");
-  });
-  const db = data.db_spl.map((v, i) => [v, i]).filter(([v]) => v != null).sort((a, b) => b[0] - a[0])[0];
-  const peak = db ? ` | 최대 ${db[0].toFixed(1)} dB SPL @ ${data.freq_khz[db[1]].toFixed(3)} kHz` : "";
-  const last = (data.history || [])[0];
-  const judged = last ? ` | 마지막 추론: ${last.model_name} 점수 ${fmt(last.score)} → ${last.anomaly ? "이상" : "정상"}` : "";
-  $("packetInfo").textContent = `추론 대상: ${when(data.received_at)} (패킷 ${data.id}) | ${data.info}${peak}${judged}`;
-  $("dbFormula").textContent = data.db_formula || "";
-}
-
-async function showPacket(id) {
-  state.activeId = id;
-  document.querySelectorAll("#receptionBody tr[data-id]").forEach((tr) => tr.classList.toggle("active", Number(tr.dataset.id) === id));
-  try {
-    drawPacket(await getJson(`/api/model/packet/${id}`));
-  } catch (error) {
-    $("packetInfo").textContent = error.message;
-  }
-}
-// dB 환산 설정을 저장하면 지금 그래프를 다시 그린다(ultrasonic-db.js가 부른다).
-window.onUltrasonicDbSaved = () => { if (state.activeId) showPacket(state.activeId); };
-
-/* ---------------- 센서·기간 ---------------- */
 function pad(n) { return String(n).padStart(2, "0"); }
-function localDate(date) { return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`; }
-function setDefaultDates() {
-  const today = new Date();
-  const weekAgo = new Date(today);
-  weekAgo.setDate(today.getDate() - 7);
-  $("startDate").value = `${localDate(weekAgo)}T00:00`;
-  $("endDate").value = `${localDate(today)}T23:59`;
+function localInput(date) { return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`; }
+function daysAgo(days, endOfDay) {
+  const date = new Date();
+  date.setDate(date.getDate() - days);
+  if (endOfDay) date.setHours(23, 59, 0, 0); else date.setHours(0, 0, 0, 0);
+  return localInput(date);
 }
-
-async function loadDevices() {
-  // 이름 붙인 센서 중 마지막 수신이 초음파인 것(설정 > 장치에서 이름을 붙이면 나온다).
-  const devices = await getJson("/api/db/devices?named=true&last_sensor=ULTRASONIC");
-  const select = $("sensor");
-  select.innerHTML = '<option value="">센서를 선택하세요</option>' +
-    devices.map((d) => `<option value="${esc(d.mac)}">${esc(d.display_name || d.mac)} · ${esc(d.mac)}</option>`).join("");
-  // 센서 현황 카드 '자세히 보기'로 왔으면 그 센서를 고른다(site.js가 sessionStorage 'model-focus'에 한 번 넣는다).
-  let focus = "";
-  try {
-    focus = (JSON.parse(sessionStorage.getItem("model-focus") || "null") || {}).mac || "";
-    sessionStorage.removeItem("model-focus");
-  } catch (_) {
-    focus = "";
-  }
-  const pick = devices.some((d) => d.mac === focus) ? focus : devices.length === 1 ? devices[0].mac : "";
-  if (pick) {
-    select.value = pick;
-    onSensorChange();
-  }
-}
-
-function onSensorChange() {
-  state.checked.clear();
-  state.activeId = null;
-  state.modelId = null;
-  $("historyWrap").hidden = true;
-  setLine($("inferResult"), "");
-  updateSelectedInfo();
-  search(1);
-  loadModels();
-}
-
-/* ---------------- 수신 목록 ---------------- */
-function query(page) {
-  const params = new URLSearchParams({
-    mac: $("sensor").value, start: $("startDate").value, end: $("endDate").value,
-    analyzed: $("analysisYn").value, anomaly: $("anomalyYn").value,
-    score_min: $("scoreMin").value, score_max: $("scoreMax").value, page, size: 10,
-  });
-  return `/api/model/packets?${params}`;
-}
-
-async function search(page = 1) {
-  if (!$("sensor").value) {
-    $("receptionBody").innerHTML = '<tr><td colspan="6" class="empty">센서를 고르고 검색하세요.</td></tr>';
-    $("recordCount").textContent = "총 0건";
-    $("receptionPages").replaceChildren();
-    return;
-  }
-  const lo = $("scoreMin").value, hi = $("scoreMax").value;
-  if ($("startDate").value && $("endDate").value && $("startDate").value > $("endDate").value) return alert("기간의 시작이 끝보다 늦습니다.");
-  if (lo !== "" && hi !== "" && Number(lo) > Number(hi)) return alert("점수 최소가 최대보다 큽니다.");
-  let data;
-  try {
-    data = await getJson(query(page));
-  } catch (error) {
-    return alert(error.message);
-  }
-  state.page = data.page;
-  state.rows = data.rows;
-  $("recordCount").textContent = `총 ${data.total}건`;
-  renderRows();
-  renderPages(data.page, data.pages);
-  if (!state.activeId && data.rows.length) showPacket(data.rows[0].id);
-}
-
-function renderRows() {
-  const body = $("receptionBody");
-  if (!state.rows.length) {
-    body.innerHTML = '<tr><td colspan="6" class="empty">조건에 맞는 수신 데이터가 없습니다.</td></tr>';
-  } else {
-    body.innerHTML = state.rows.map((r) => {
-      const analyzed = r.score != null;
-      const bad = analyzed && r.anomaly === 1;
-      return `<tr data-id="${r.id}" class="${r.id === state.activeId ? "active" : ""}" title="${analyzed ? `모델 ${esc(r.model_name)} · ${when(r.infer_at)}` : "추론 전"}">
-        <td><input type="checkbox" aria-label="데이터 ${r.id} 체크" ${state.checked.has(r.id) ? "checked" : ""}></td>
-        <td>${when(r.received_at)}</td><td>${analyzed ? "Y" : "N"}</td>
-        <td class="${bad ? "abnormal" : ""}">${analyzed ? (bad ? "Y" : "N") : "-"}</td>
-        <td class="${bad ? "abnormal" : ""}">${analyzed ? fmt(r.score) : "-"}</td>
-        <td>${analyzed ? fmt(r.threshold) : "-"}</td></tr>`;
-    }).join("");
-  }
-  body.querySelectorAll("tr[data-id]").forEach((tr) => {
-    const id = Number(tr.dataset.id);
-    const box = tr.querySelector("input");
-    tr.addEventListener("click", (event) => { if (event.target !== box) showPacket(id); });
-    box.addEventListener("change", () => {
-      if (box.checked) state.checked.add(id); else state.checked.delete(id);
-      updateSelectedInfo();
-    });
-  });
-  const ids = state.rows.map((r) => r.id);
-  $("selectPage").checked = ids.length > 0 && ids.every((id) => state.checked.has(id));
-  $("selectPage").indeterminate = !$("selectPage").checked && ids.some((id) => state.checked.has(id));
-}
-
-function renderPages(page, pages) {
-  const box = $("receptionPages");
+const deviceName = (mac) => {
+  const d = app.devices.find((x) => x.mac === mac);
+  return d ? (d.display_name || mac) : mac;
+};
+/** 페이지 버튼(« ‹ 1 2 … › »). */
+function renderPages(box, page, pages, go) {
   box.replaceChildren();
+  if (pages <= 1) return;
   const add = (text, target, disabled = false, current = false) => {
     const button = document.createElement("button");
     button.type = "button";
@@ -212,7 +57,7 @@ function renderPages(page, pages) {
     button.className = current ? "" : "secondary";
     button.disabled = disabled;
     if (current) button.setAttribute("aria-current", "page");
-    button.onclick = () => search(target);
+    button.onclick = () => go(target);
     box.append(button);
   };
   add("«", 1, page === 1);
@@ -223,180 +68,692 @@ function renderPages(page, pages) {
   add("»", pages, page === pages);
 }
 
-function updateSelectedInfo() {
-  const option = $("sensor").selectedOptions[0];
-  const name = $("sensor").value ? option.textContent : "-";
-  $("selectedInfo").textContent = `학습 데이터 ${state.checked.size}건 체크 | 센서 ${name}`;
+/* ---------------- 탭 ---------------- */
+const TABS = ["data", "infer"];
+const ALIAS = { train: "data" }; // 예전 주소
+const tabCharts = {};
+function setTab(name) {
+  // 모델 관리는 설정으로 옮겼다. 예전 주소(#models, #manage)는 설정 > 진단모델로 보낸다.
+  if (name === "models" || name === "manage") { location.replace("/settings#models"); return; }
+  const key = ALIAS[name] || name;
+  const next = TABS.includes(key) ? key : "data";
+  app.tab = next;
+  document.querySelectorAll("#modelTabs button[data-tab]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.tab === next);
+    b.setAttribute("aria-selected", b.dataset.tab === next ? "true" : "false");
+  });
+  document.querySelectorAll(".tab-panel").forEach((p) => { p.hidden = p.dataset.panel !== next; });
+  if (history.replaceState) history.replaceState(null, "", `#${next}`);
+  (tabCharts[next] || []).forEach((chart) => chart.resize()); // 숨어 있던 캔버스는 열 때 크기를 다시 잰다
+}
+document.querySelectorAll("#modelTabs button[data-tab]").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
+// 탭 줄 오른쪽 '모델 관리 (설정) →' 버튼: 설정 > 진단모델 탭으로 간다.
+$("goManage").addEventListener("click", () => { location.href = "/settings#models"; });
+window.addEventListener("hashchange", () => setTab(location.hash.slice(1)));
+
+/* ---------------- 차트 ---------------- */
+function makeChart(id, xTitle, yTitle) {
+  const chart = GraphView.chart(id);
+  GraphView.axes(chart, xTitle, yTitle);
+  if (window.SensorTheme) window.SensorTheme.watch(chart);
+  return chart;
+}
+const magChart = makeChart("magChart", "Frequency (kHz)", "FFT 크기 M (센서 원본)");
+const dbChart = makeChart("dbChart", "Frequency (kHz)", "추정 dB SPL");
+const testMagChart = makeChart("testMagChart", "Frequency (kHz)", "FFT 크기 M (센서 원본)");
+const testDbChart = makeChart("testDbChart", "Frequency (kHz)", "추정 dB SPL");
+tabCharts.data = [magChart, dbChart];
+tabCharts.infer = [testMagChart, testDbChart];
+GraphView.bindAxisBar({ mag: magChart, db: dbChart });
+
+/** 새 데이터를 그리기 전에 확대를 푼다. X·Y 고정을 켠 축은 그 범위를 그대로 둔다. */
+function loosen(target) {
+  const kept = {};
+  ["x", "y"].forEach((axis) => {
+    const locked = axis === "x" ? target.$lockX : target.$lockY;
+    const scale = target.options.scales[axis] || {};
+    if (locked && Number.isFinite(scale.min) && Number.isFinite(scale.max)) kept[axis] = [scale.min, scale.max];
+  });
+  if (typeof target.resetZoom === "function") {
+    try { target.resetZoom("none"); } catch (_error) { /* zoom 플러그인 준비 전 */ }
+  }
+  Object.entries(kept).forEach(([axis, [min, max]]) => {
+    target.options.scales[axis].min = min;
+    target.options.scales[axis].max = max;
+  });
+}
+async function packetData(id) {
+  if (!app.cache.has(id)) app.cache.set(id, await getJson(`/api/model/packet/${id}`));
+  return app.cache.get(id);
+}
+const curve = (data, ys) => data.freq_khz.map((x, i) => ({ x, y: ys[i] })).filter((p) => p.y != null && Number.isFinite(p.y));
+
+/* ---------------- 조회 폼 + 수신 목록 부품 ---------------- */
+/**
+ * prefix로 화면 요소를 찾는다: {p}Form·{p}Sensor·{p}Start·{p}End·{p}Analyzed·{p}Anomaly·{p}ScoreMin·{p}ScoreMax·
+ * {p}PageSize·{p}Body·{p}Pages·{p}Count·{p}All·{p}Checked.
+ * opts.columns(row) → 체크·수신일시 뒤 칸 HTML, opts.colspan, opts.extra() → 추가 조회 값, opts.onActivate(id), opts.onChange().
+ */
+function PacketList(p, opts) {
+  const el = (name) => $(p + name);
+  const list = { rows: [], page: 1, checked: new Map(), activeId: null, resultIds: [], total: 0 };
+  const sensor = () => el("Sensor").value;
+  list.sensor = sensor;
+
+  function params(extra) {
+    return new URLSearchParams({
+      mac: sensor(), start: el("Start").value, end: el("End").value,
+      analyzed: el("Analyzed").value, anomaly: el("Anomaly").value,
+      score_min: el("ScoreMin").value, score_max: el("ScoreMax").value, ...(opts.extra ? opts.extra() : {}), ...extra,
+    });
+  }
+  function empty(text) {
+    el("Body").innerHTML = `<tr><td colspan="${opts.colspan}" class="empty">${text}</td></tr>`;
+  }
+  list.search = async (page = 1) => {
+    if (!sensor()) {
+      list.rows = [];
+      list.resultIds = [];
+      empty("센서를 고르세요.");
+      el("Count").textContent = "총 0건";
+      el("Pages").replaceChildren();
+      syncAll();
+      return;
+    }
+    const lo = el("ScoreMin").value, hi = el("ScoreMax").value;
+    if (el("Start").value && el("End").value && el("Start").value > el("End").value) return alert("기간의 시작이 끝보다 늦습니다.");
+    if (lo !== "" && hi !== "" && Number(lo) > Number(hi)) return alert("점수 최소가 최대보다 큽니다.");
+    let data, all;
+    try {
+      // 한 페이지 + 조건에 맞는 전체 id(머리 체크박스 '조회 결과 전체 선택'용)
+      [data, all] = await Promise.all([
+        getJson(`/api/model/packets?${params({ page, size: el("PageSize").value })}`),
+        getJson(`/api/model/packets?${params({ ids: 1 })}`),
+      ]);
+    } catch (error) {
+      return alert(error.message);
+    }
+    list.page = data.page;
+    list.rows = data.rows;
+    list.total = data.total;
+    list.resultIds = all.ids;
+    el("Count").textContent = `총 ${data.total}건`;
+    render();
+    renderPages(el("Pages"), data.page, data.pages, list.search);
+    if (!list.activeId && data.rows.length) list.activate(data.rows[0].id);
+  };
+  function render() {
+    if (!list.rows.length) {
+      empty("조건에 맞는 수신 데이터가 없습니다.");
+    } else {
+      el("Body").innerHTML = list.rows.map((r) => `<tr data-id="${r.id}" class="${r.id === list.activeId ? "active" : ""}">
+        <td><input type="checkbox" aria-label="데이터 ${r.id} 체크" ${list.checked.has(r.id) ? "checked" : ""}></td>
+        <td>${when(r.received_at)}</td>${opts.columns(r)}</tr>`).join("");
+    }
+    el("Body").querySelectorAll("tr[data-id]").forEach((tr) => {
+      const id = Number(tr.dataset.id);
+      const row = list.rows.find((r) => r.id === id);
+      const box = tr.querySelector("input");
+      tr.addEventListener("click", (event) => { if (event.target !== box) list.activate(id); });
+      box.addEventListener("change", () => {
+        if (box.checked) list.checked.set(id, row.received_at); else list.checked.delete(id);
+        changed();
+      });
+    });
+    syncAll();
+  }
+  list.render = render;
+  /** 머리 체크박스: 조회 결과 전체가 체크돼 있으면 ✓, 일부면 −. */
+  function syncAll() {
+    const ids = list.resultIds.map(([id]) => id);
+    const on = ids.filter((id) => list.checked.has(id)).length;
+    el("All").checked = ids.length > 0 && on === ids.length;
+    el("All").indeterminate = on > 0 && on < ids.length;
+    el("All").title = list.total > list.resultIds.length
+      ? `조회 결과 중 최신 ${list.resultIds.length}건 선택(전체 ${list.total}건)` : `조회 결과 전체 ${list.total}건 선택(모든 페이지)`;
+  }
+  function changed() {
+    el("Checked").textContent = list.checked.size;
+    syncAll();
+    if (opts.onChange) opts.onChange();
+  }
+  list.changed = changed;
+  el("All").addEventListener("change", () => {
+    const on = el("All").checked;
+    list.resultIds.forEach(([id, at]) => (on ? list.checked.set(id, at) : list.checked.delete(id)));
+    render();
+    changed();
+  });
+  list.clear = () => { list.checked.clear(); render(); changed(); };
+  list.setChecked = (pairs) => { list.checked = new Map(pairs); render(); changed(); };
+  list.activate = (id) => {
+    list.activeId = id;
+    el("Body").querySelectorAll("tr[data-id]").forEach((tr) => tr.classList.toggle("active", Number(tr.dataset.id) === id));
+    if (opts.onActivate) opts.onActivate(id);
+  };
+  list.resetDates = () => {
+    el("Start").value = daysAgo(7, false);
+    el("End").value = daysAgo(0, true);
+  };
+  el("Form").addEventListener("submit", (event) => { event.preventDefault(); list.search(1); });
+  el("Form").addEventListener("reset", () => {
+    const keep = sensor(); // reset 이벤트는 값을 지우기 전에 온다
+    setTimeout(() => afterReset(keep), 0);
+  });
+  function afterReset(keep) {
+    el("Sensor").value = keep; // 초기화해도 센서는 그대로
+    list.resetDates();
+    list.search(1);
+  }
+  el("PageSize").addEventListener("change", () => list.search(1));
+  el("Sensor").addEventListener("change", () => {
+    list.checked.clear();
+    list.activeId = null;
+    changed();
+    if (opts.onSensor) opts.onSensor();
+    list.search(1);
+  });
+  list.resetDates();
+  return list;
 }
 
-$("selectPage").onchange = (event) => {
-  state.rows.forEach((r) => (event.target.checked ? state.checked.add(r.id) : state.checked.delete(r.id)));
-  renderRows();
-  updateSelectedInfo();
-};
-$("clearChecked").onclick = () => { state.checked.clear(); renderRows(); updateSelectedInfo(); };
-$("searchForm").onsubmit = (event) => { event.preventDefault(); search(1); };
-$("searchForm").onreset = () => setTimeout(() => { setDefaultDates(); search(1); }, 0);
-$("sensor").onchange = onSensorChange;
+/* ================= 데이터 확인 ================= */
+const dList = PacketList("d", {
+  colspan: 6,
+  columns: (r) => {
+    const analyzed = r.score != null;
+    return `<td title="${esc(r.model_name || "")}">${analyzed ? esc(r.model_name || "-") : "-"}</td>
+      <td class="${analyzed && r.anomaly ? "abnormal" : ""}">${analyzed ? fmt(r.score) : "-"}</td>
+      <td>${analyzed ? fmt(r.threshold) : "-"}</td>
+      <td>${analyzed ? verdictHtml(r.anomaly) : '<span class="chart-note">추론 전</span>'}</td>`;
+  },
+  onActivate: () => redraw(),
+  onChange: () => { if ($("overlayChecked").checked) redraw(); },
+  onSensor: () => { showSensorNote(); redraw(); },
+});
 
-/* ---------------- 모델 생성 ---------------- */
+/** 센서 아래 안내: 이 센서의 실시간 자동 추론 모델. */
+async function showSensorNote() {
+  const mac = dList.sensor();
+  if (!mac) { $("dSensorNote").textContent = ""; return; }
+  const models = await getJson(`/api/model/models?mac=${encodeURIComponent(mac)}`).catch(() => []);
+  const active = models.find((m) => m.is_active);
+  $("dSensorNote").textContent = active ? `실시간 자동 추론 모델: ${active.name}` : "실시간 자동 추론 꺼짐(설정 > 장치)";
+}
+
+function currentMagUnit() { return $("magUnit").value; }
+function applyMagUnitMeta(code) {
+  const info = window.UltrasonicUnit ? window.UltrasonicUnit.info(code) : { title: "FFT 크기 M (센서 원본)", short: "FFT 크기 M", formula: "" };
+  $("magTitle").textContent = info.title;
+  $("magFormula").textContent = info.formula || "";
+  GraphView.axes(magChart, "Frequency (kHz)", info.title);
+  const opt = $("axisTarget").querySelector('option[value="mag"]');
+  if (opt) opt.textContent = info.short;
+  return info;
+}
+$("magUnit").value = window.UltrasonicUnit ? window.UltrasonicUnit.saved() : "mag";
+applyMagUnitMeta($("magUnit").value);
+$("magUnit").addEventListener("change", () => {
+  const code = window.UltrasonicUnit ? window.UltrasonicUnit.save($("magUnit").value) : $("magUnit").value;
+  applyMagUnitMeta(code);
+  magChart.$lockY = false; // 단위가 바뀌면 Y축 크기가 크게 달라지므로 Y축 고정만 푼다
+  delete magChart.options.scales.y.min;
+  delete magChart.options.scales.y.max;
+  $("axisTarget").dispatchEvent(new Event("change"));
+  redraw();
+});
+$("resetZoom").onclick = () => [magChart, dbChart].forEach((chart) => {
+  chart.$lockX = false;
+  chart.$lockY = false;
+  loosen(chart);
+  chart.update("none");
+  $("axisTarget").dispatchEvent(new Event("change"));
+});
+
+/** 지금 데이터(굵은 선) + 겹쳐 그리기를 켰으면 체크한 데이터(최대 8건). */
+async function redraw() {
+  const ids = [];
+  if (dList.activeId) ids.push(dList.activeId);
+  if ($("overlayChecked").checked) {
+    [...dList.checked.keys()].filter((id) => id !== dList.activeId).slice(0, OVERLAY_MAX).forEach((id) => ids.push(id));
+  }
+  if (!ids.length) {
+    magChart.data.datasets = [];
+    dbChart.data.datasets = [];
+    [magChart, dbChart].forEach((c) => c.update("none"));
+    $("packetInfo").textContent = "수신 목록에서 데이터를 고르세요.";
+    return;
+  }
+  let list;
+  try {
+    list = await Promise.all(ids.map(packetData));
+  } catch (error) {
+    $("packetInfo").textContent = error.message;
+    return;
+  }
+  const unit = currentMagUnit();
+  const meta = applyMagUnitMeta(unit);
+  const style = (data, index, base) => {
+    const main = data.id === dList.activeId;
+    return { borderColor: main ? base : COLORS[index % COLORS.length], borderWidth: main ? 2 : 1, label: `${main ? "● " : ""}${when(data.received_at).slice(5)}` };
+  };
+  magChart.data.datasets = list.map((data, i) => {
+    const values = window.UltrasonicUnit ? window.UltrasonicUnit.convert(unit, data.magnitude, data.db_spl) : data.magnitude;
+    return { ...style(data, i, "#c05b13"), data: curve(data, values) };
+  });
+  dbChart.data.datasets = list.map((data, i) => ({ ...style(data, i, "#1f77b4"), data: curve(data, data.db_spl) }));
+  magChart.options.plugins.legend.display = list.length > 1;
+  dbChart.options.plugins.legend.display = list.length > 1;
+  if (list.length === 1) magChart.data.datasets[0].label = meta.short;
+  [magChart, dbChart].forEach((chart) => { GraphView.clearPin(chart); loosen(chart); chart.update("none"); });
+  const data = list[0];
+  if (data.id !== dList.activeId) {
+    $("packetInfo").textContent = `체크한 데이터 ${list.length}건을 겹쳐 그렸습니다.`;
+  } else {
+    const top = data.db_spl.map((v, i) => [v, i]).filter(([v]) => v != null).sort((a, b) => b[0] - a[0])[0];
+    const auto = (data.history || []).find((h) => (h.source || "auto") === "auto");
+    const parts = [`${when(data.received_at)} (패킷 ${data.id})`, data.info];
+    if (top) parts.push(`최대 ${top[0].toFixed(1)} dB SPL @ ${data.freq_khz[top[1]].toFixed(3)} kHz`);
+    parts.push(auto ? `실시간 추론: ${auto.model_name} 점수 ${fmt(auto.score)} → ${auto.anomaly ? "이상" : "정상"}` : "실시간 추론 없음");
+    if (list.length > 1) parts.push(`겹쳐 그림 ${list.length - 1}건`);
+    $("packetInfo").textContent = parts.join(" | ");
+  }
+  $("dbFormula").textContent = data.db_formula || $("dbFormula").textContent;
+}
+$("overlayChecked").addEventListener("change", redraw);
+// dB 보정을 저장하면 곡선을 새로 받아 다시 그린다(ultrasonic-db.js가 부른다).
+window.onUltrasonicDbSaved = () => { app.cache.clear(); redraw(); drawTest(); };
+$("dClear").onclick = () => dList.clear();
+
+/* ---------------- 모델 생성 모달 ---------------- */
+const dialog = $("trainDialog");
+let training = false;
+function openTrain() {
+  const mac = dList.sensor();
+  if (!mac) return alert("센서를 고르세요.");
+  if (!dList.checked.size) return alert("학습에 쓸 정상 데이터를 체크하세요.");
+  const times = [...dList.checked.values()].filter(Boolean).sort();
+  const over = dList.checked.size > TRAIN_MAX;
+  $("trainSummary").className = `dlg-summary${over ? " warn" : ""}`;
+  $("trainSummary").innerHTML = `센서 <b>${esc(deviceName(mac))}</b> (${esc(mac)})<br>학습 데이터 <b>${dList.checked.size}건</b> · ${when(times[0])} ~ ${when(times[times.length - 1])}` +
+    (over ? `<br>한 번에 ${TRAIN_MAX}건까지 학습할 수 있습니다. 체크를 줄이세요.` : "");
+  setLine($("trainResult"), "");
+  $("trainDone").hidden = true;
+  $("trainFoot").hidden = false;
+  $("trainAfter").hidden = true;
+  $("trainButton").disabled = over;
+  dialog.showModal();
+  $("modelName").focus();
+}
+$("openTrain").onclick = openTrain;
+const closeTrain = () => { if (!training) dialog.close(); };
+$("trainClose").onclick = closeTrain;
+$("trainCancel").onclick = closeTrain;
+$("afterClose").onclick = closeTrain;
+dialog.addEventListener("cancel", (event) => { if (training) event.preventDefault(); }); // 학습 중에는 Esc로 닫지 않는다
+$("modelName").addEventListener("keydown", (event) => { if (event.key === "Enter") $("trainButton").click(); });
+
 $("trainButton").onclick = async () => {
-  const mac = $("sensor").value;
   const name = $("modelName").value.trim();
-  if (!mac) return alert("센서를 선택하세요.");
-  if (!name) return alert("모델명을 입력하세요.");
-  if (!state.checked.size) return alert("학습에 쓸 수신 데이터를 체크하세요.");
+  if (!name) { $("modelName").focus(); return setLine($("trainResult"), "모델명을 입력하세요.", "bad"); }
   const body = {
-    name, mac, packet_ids: [...state.checked],
+    name, mac: dList.sensor(), packet_ids: [...dList.checked.keys()],
     lr: Number($("learningRate").value), support: $("support").value, query: $("query").value,
     filters: $("filter").value, epochs: $("epochs").value,
   };
-  if (!confirm(`모델 '${name}'을(를) 체크한 ${state.checked.size}건으로 만듭니다.\n학습률 ${body.lr} · Support ${body.support} · Query ${body.query} · 필터 ${body.filters} · 반복 ${body.epochs}\n\n끝날 때까지 기다립니다(수십 초~수 분). 진행할까요?`)) return;
+  training = true;
   $("trainButton").disabled = true;
+  $("trainCancel").disabled = true;
+  $("trainClose").disabled = true;
   const started = Date.now();
-  const timer = setInterval(() => setLine($("trainResult"), `모델 생성 중… ${Math.round((Date.now() - started) / 1000)}초`, "busy"), 1000);
-  setLine($("trainResult"), "모델 생성 중…", "busy");
+  const timer = setInterval(() => setLine($("trainResult"), `학습 중… ${Math.round((Date.now() - started) / 1000)}초 (창을 닫지 마세요)`, "busy"), 1000);
+  setLine($("trainResult"), "학습 중…", "busy");
   try {
     const { response, data } = await postJson("/api/model/train", body);
     if (!response.ok) throw new Error(data.detail || "모델 생성 실패");
-    setLine($("trainResult"),
-      `모델 '${data.name}' 생성 완료 · 학습 ${data.sample_count}건 · 점수 ${fmt(data.score_min)}~${fmt(data.score_max)} (평균 ${fmt(data.score_mean)}) · 임계치 ${fmt(data.threshold)}`, "ok");
+    setLine($("trainResult"), "");
+    $("trainDone").hidden = false;
+    $("trainDone").innerHTML = `<b>'${esc(data.name)}'</b> 생성 완료 (${Math.round((Date.now() - started) / 1000)}초)<br>` +
+      `학습 ${data.sample_count}건 · 점수 최소 ${fmt(data.score_min)} · 평균 ${fmt(data.score_mean)} · 최대 ${fmt(data.score_max)}<br>임계치 ${fmt(data.threshold)} (학습 점수 최댓값)`;
+    $("trainFoot").hidden = true;
+    $("trainAfter").hidden = false;
     $("modelName").value = "";
-    state.modelId = data.id;
-    await loadModels();
+    app.modelId = data.id;
+    app.lastTrained = data;
+    loadTestModels();
+    showSensorNote();
   } catch (error) {
     setLine($("trainResult"), error.message, "bad");
-    loadModels();
   } finally {
     clearInterval(timer);
+    training = false;
     $("trainButton").disabled = false;
+    $("trainCancel").disabled = false;
+    $("trainClose").disabled = false;
   }
 };
+$("afterManage").onclick = () => {
+  // 설정 > 진단모델에서 방금 만든 모델을 골라 연다(model-manage.js가 'model-manage-focus'를 한 번 읽는다).
+  try { sessionStorage.setItem("model-manage-focus", String(app.modelId || "")); } catch (_error) { /* 막혀도 화면은 열린다 */ }
+  location.href = "/settings#models";
+};
+$("afterTest").onclick = () => {
+  dialog.close();
+  const m = app.lastTrained;
+  if (m) goTest(m.mac, m.id);
+};
 
-/* ---------------- 모델 목록·추론 ---------------- */
-function syncModelButtons() {
-  const model = state.models.find((m) => m.id === state.modelId);
-  $("deleteModel").disabled = !model || !!model.is_default;
-  $("deleteModel").title = model && model.is_default ? "기본 모델(default)은 삭제할 수 없습니다" : "";
-  $("applyActiveModel").disabled = !model || model.status !== "ready" || !!model.is_active;
+/* ================= 추론 테스트 ================= */
+const tList = PacketList("t", {
+  colspan: 5,
+  extra: () => ({ manual_model: $("testModel").value || 0 }),
+  columns: (r) => {
+    const auto = r.score != null;
+    const test = r.t_score != null;
+    return `<td title="${auto ? `실시간 점수 ${fmt(r.score)}` : ""}">${auto ? verdictHtml(r.anomaly) : '<span class="chart-note">추론 전</span>'}</td>
+      <td class="${test && r.t_anomaly ? "abnormal" : ""}">${test ? fmt(r.t_score) : "-"}</td>
+      <td>${test ? verdictHtml(r.t_anomaly) : '<span class="chart-note">-</span>'}</td>`;
+  },
+  onActivate: () => drawTest(),
+  onSensor: () => { loadTestModels(); loadHistory(1); },
+});
+
+async function loadTestModels(pick) {
+  const mac = tList.sensor();
+  const models = mac ? await getJson(`/api/model/models?mac=${encodeURIComponent(mac)}`).catch(() => []) : [];
+  app.testModels = models;
+  const ready = models.filter((m) => m.status === "ready");
+  const box = $("testModel");
+  const keep = pick != null ? String(pick) : box.value;
+  box.innerHTML = !mac ? '<option value="">센서를 고르세요</option>'
+    : !ready.length ? '<option value="">사용 가능한 모델 없음</option>'
+      : ready.map((m) => `<option value="${m.id}">${m.is_default ? "[기본] " : ""}${esc(m.name)}${m.file_ok ? "" : " (파일 없음)"}${m.is_active ? " · 실시간 적용 중" : ""}</option>`).join("");
+  if (ready.some((m) => String(m.id) === keep)) box.value = keep;
+  const hist = $("histModel");
+  hist.innerHTML = '<option value="">전체</option>' + models.map((m) => `<option value="${m.id}">${m.is_default ? "[기본] " : ""}${esc(m.name)}</option>`).join("");
+  hist.value = box.value || "";
+  tList.search(tList.page);
+  loadHistory(1);
 }
-
-async function loadModels() {
-  const mac = $("sensor").value;
-  state.models = mac ? await getJson(`/api/model/models?mac=${encodeURIComponent(mac)}`).catch(() => []) : [];
-  if (!state.models.some((m) => m.id === state.modelId)) {
-    state.modelId = (state.models.find((m) => m.is_active) || state.models.find((m) => m.status === "ready") || {}).id ?? null;
-  }
-  $("modelCount").textContent = `${state.models.length}건`;
-  const body = $("modelBody");
-  if (!state.models.length) {
-    body.innerHTML = `<tr><td colspan="9" class="empty">${mac ? "이 센서로 만든 진단모델이 없습니다." : "센서를 선택하세요."}</td></tr>`;
-    syncModelButtons();
+$("testModel").addEventListener("change", () => {
+  $("histModel").value = $("testModel").value;
+  tList.search(tList.page);
+  loadHistory(1);
+});
+/** 추론 테스트 그래프 2장(위 FFT 크기 M = 모델 입력, 아래 추정 dB SPL). */
+async function drawTest() {
+  const id = tList.activeId;
+  const charts = [testMagChart, testDbChart];
+  if (!id) {
+    charts.forEach((c) => { c.data.datasets = []; c.update("none"); });
+    $("testInfo").textContent = "목록에서 데이터를 고르세요.";
     return;
   }
-  const statusText = { ready: "사용 가능", training: "학습 중", failed: "실패" };
-  body.innerHTML = state.models.map((m) => {
-    const tip = m.error || (m.is_default
-      ? `공용 기본 모델(default.ckpt / default_prototype.npy)${m.file_ok ? "" : " · 모델 파일 없음"}`
-      : `학습률 ${m.params.lr} · Support ${m.params.support} · Query ${m.params.query} · 필터 ${m.params.filters} · 반복 ${m.params.epochs}${m.file_ok ? "" : " · 모델 파일 없음"}`);
-    const nameHtml = `${m.is_default ? '<span class="default-tag">기본</span>' : ""}${esc(m.name)}`;
-    const activeHtml = m.is_active ? '<span class="active-badge">적용 중</span>' : "-";
-    const sampleText = m.is_default ? "-" : m.sample_count;
-    return `<tr data-model="${m.id}" title="${esc(tip)}">
-      <td><input type="radio" name="modelPick" value="${m.id}" ${m.id === state.modelId ? "checked" : ""} aria-label="${esc(m.name)} 선택"></td>
-      <td>${m.id}</td><td style="text-align:left">${nameHtml}</td>
-      <td>${activeHtml}</td>
-      <td class="${m.status === "failed" || (m.status === "ready" && !m.file_ok) ? "abnormal" : ""}">${m.status === "ready" && !m.file_ok ? "파일 없음" : statusText[m.status] || m.status}</td>
-      <td>${sampleText}</td>
-      <td>${m.status === "ready" ? `<input class="threshold" value="${m.threshold == null ? "" : Number(m.threshold).toFixed(4)}" title="엔터로 저장(다음 추론부터)">` : "-"}</td>
-      <td>${m.infer_count}</td><td>${when(m.created_at).slice(0, 10)}</td></tr>`;
-  }).join("");
-  body.querySelectorAll("tr[data-model]").forEach((tr) => {
-    const id = Number(tr.dataset.model);
-    tr.addEventListener("click", (event) => {
-      if (event.target.classList.contains("threshold")) return;
-      state.modelId = id;
-      tr.querySelector("input[type=radio]").checked = true;
-      syncModelButtons();
-    });
-    const input = tr.querySelector("input.threshold");
-    if (input) input.addEventListener("keydown", async (event) => {
-      if (event.key !== "Enter") return;
-      const { response, data } = await postJson(`/api/model/models/${id}/threshold`, { threshold: input.value });
-      if (!response.ok) return alert(data.detail || "임계치 저장 실패");
-      setLine($("inferResult"), `'${data.name}' 임계치를 ${fmt(data.threshold)}(으)로 바꿨습니다. 다음 추론부터 적용됩니다.`, "ok");
-      loadModels();
-    });
+  let data;
+  try {
+    data = await packetData(id);
+  } catch (error) {
+    $("testInfo").textContent = error.message;
+    return;
+  }
+  testMagChart.data.datasets = [{ label: "FFT 크기 M", borderColor: "#c05b13", data: curve(data, data.magnitude) }];
+  testDbChart.data.datasets = [{ label: data.db_label || "추정 dB SPL", borderColor: "#1f77b4", data: curve(data, data.db_spl) }];
+  charts.forEach((c) => {
+    c.options.plugins.legend.display = false;
+    GraphView.clearPin(c);
+    loosen(c);
+    c.update("none");
   });
-  syncModelButtons();
+  const auto = (data.history || []).find((h) => (h.source || "auto") === "auto");
+  $("testInfo").textContent = `${when(data.received_at)} (패킷 ${data.id})${auto ? ` · 실시간 ${auto.model_name} ${fmt(auto.score)} → ${auto.anomaly ? "이상" : "정상"}` : ""}`;
 }
 
-$("applyActiveModel").onclick = async () => {
-  const mac = $("sensor").value;
-  const model = state.models.find((m) => m.id === state.modelId);
-  if (!mac || !model) return alert("센서와 모델을 고르세요.");
-  const { response, data } = await postJson("/api/model/active", {
-    mac,
-    model_id: model.is_default ? null : model.id,
-  });
-  if (!response.ok) return alert(data.detail || "적용 모델 변경 실패");
-  setLine($("inferResult"), `실시간 자동 추론 모델을 '${data.model_name}'(으)로 적용했습니다. 다음 수신 패킷부터 적용됩니다.`, "ok");
-  await loadModels();
-};
+function meterHtml(score, threshold) {
+  if (threshold == null) return "";
+  const top = Math.max(score, threshold) * 1.25 || 1;
+  return `<div class="meter"><div class="fill ${score >= threshold ? "bad" : ""}" style="width:${Math.min(100, (score / top) * 100).toFixed(1)}%"></div>
+    <div class="mark" style="left:${((threshold / top) * 100).toFixed(1)}%" title="임계치"></div></div>
+    <div class="meter-legend"><span>0</span><span>▲ 임계치 ${fmt(threshold)}</span><span>${fmt(top)}</span></div>`;
+}
+async function runOne(modelId, packetId) {
+  const { response, data } = await postJson("/api/model/infer", { model_id: modelId, packet_id: packetId });
+  if (!response.ok) throw new Error(data.detail || "추론 실패");
+  app.fresh.add(data.id);
+  return data;
+}
+function testModelOrAlert() {
+  const modelId = Number($("testModel").value);
+  if (!tList.sensor()) { alert("센서를 고르세요."); return null; }
+  if (!modelId) { alert("모델을 고르세요(모델이 없으면 데이터 확인에서 만드세요)."); return null; }
+  return modelId;
+}
+async function afterTest() {
+  await Promise.all([tList.search(tList.page), loadHistory(1)]);
+}
 
-$("inferButton").onclick = async () => {
-  if (!state.activeId) return alert("수신 목록에서 추론할 데이터를 한 줄 누르세요.");
-  const model = state.models.find((m) => m.id === state.modelId);
-  if (!model) return alert("모델 목록에서 모델을 고르세요.");
-  $("inferButton").disabled = true;
-  setLine($("inferResult"), `'${model.name}'(으)로 추론 중…`, "busy");
+$("testOne").onclick = async () => {
+  const modelId = testModelOrAlert();
+  if (!modelId) return;
+  if (!tList.activeId) return alert("목록에서 추론할 데이터를 한 줄 누르세요.");
+  $("testOne").disabled = true;
+  setLine($("testStatus"), "추론 중…", "busy");
   try {
-    const { response, data } = await postJson("/api/model/infer", { model_id: model.id, packet_id: state.activeId });
-    if (!response.ok) throw new Error(data.detail || "추론 실패");
-    setLine($("inferResult"),
-      `${when(data.received_at)} · 모델 '${data.model_name}' · 점수 ${fmt(data.score)} / 임계치 ${fmt(data.threshold)} → ${data.anomaly ? "이상" : "정상"}`,
-      data.anomaly ? "bad" : "ok");
-    await Promise.all([search(state.page), loadModels()]);
-    showPacket(state.activeId);
-    if (!$("historyWrap").hidden) showHistory();
+    const r = await runOne(modelId, tList.activeId);
+    setLine($("testStatus"), "");
+    $("testResult").innerHTML = `<span class="verdict-big ${r.anomaly ? "verdict bad" : "verdict ok"}">${r.anomaly ? "이상" : "정상"}</span>
+      &nbsp;점수 <b>${fmt(r.score)}</b> / 임계치 ${fmt(r.threshold)} · ${esc(r.model_name)} · 데이터 ${when(r.received_at)}
+      ${meterHtml(r.score, r.threshold)}`;
+    await afterTest();
   } catch (error) {
-    setLine($("inferResult"), error.message, "bad");
+    setLine($("testStatus"), error.message, "bad");
   } finally {
-    $("inferButton").disabled = false;
+    $("testOne").disabled = false;
   }
 };
 
-async function showHistory() {
-  const model = state.models.find((m) => m.id === state.modelId);
-  if (!model) return alert("모델 목록에서 모델을 고르세요.");
-  const mac = $("sensor").value;
-  const qs = `model_id=${model.id}${mac ? `&mac=${encodeURIComponent(mac)}` : ""}`;
-  const data = await getJson(`/api/model/history?${qs}`).catch((error) => alert(error.message));
-  if (!data) return;
-  $("historyTitle").textContent = `추론이력 · ${data.model.name} (최근 ${data.rows.length}건)`;
-  $("historyBody").innerHTML = data.rows.length
-    ? data.rows.map((r) => `<tr><td>${when(r.received_at)}</td><td class="${r.anomaly ? "abnormal" : ""}">${fmt(r.score)}</td><td>${fmt(r.threshold)}</td><td class="${r.anomaly ? "abnormal" : ""}">${r.anomaly ? "Y" : "N"}</td><td>${when(r.created_at)}</td></tr>`).join("")
-    : '<tr><td colspan="5" class="empty">아직 추론 기록이 없습니다.</td></tr>';
-  $("historyWrap").hidden = false;
-}
-$("historyButton").onclick = () => ($("historyWrap").hidden ? showHistory() : ($("historyWrap").hidden = true));
+$("testChecked").onclick = async () => {
+  const modelId = testModelOrAlert();
+  if (!modelId) return;
+  const ids = [...tList.checked.keys()];
+  if (!ids.length) return alert("추론할 데이터를 체크하세요(머리 체크박스 = 조회 결과 전체).");
+  if (ids.length > BATCH_MAX) return alert(`한 번에 ${BATCH_MAX}건까지 추론합니다. 지금 ${ids.length}건 체크.`);
+  const model = app.testModels.find((m) => m.id === modelId);
+  if (!confirm(`'${model ? model.name : modelId}'(으)로 체크한 ${ids.length}건을 추론합니다. 진행할까요?`)) return;
+  app.stop = false;
+  $("testChecked").disabled = true;
+  $("testOne").disabled = true;
+  $("testStop").hidden = false;
+  const scores = [];
+  let bad = 0, failed = 0, threshold = null, lastError = "";
+  try {
+    for (let i = 0; i < ids.length && !app.stop; i++) {
+      setLine($("testStatus"), `추론 중… ${i + 1} / ${ids.length}`, "busy");
+      try {
+        const r = await runOne(modelId, ids[i]);
+        scores.push(r.score);
+        threshold = r.threshold;
+        if (r.anomaly) bad += 1;
+      } catch (error) {
+        failed += 1;
+        lastError = error.message;
+        if (failed >= 3 && !scores.length) break; // 처음부터 계속 실패(AI 서버 꺼짐 등)하면 멈춘다
+      }
+    }
+    const done = scores.length;
+    setLine($("testStatus"), app.stop ? "중지했습니다." : failed ? `실패 ${failed}건: ${lastError}` : "", app.stop || failed ? "bad" : "");
+    $("testResult").innerHTML = `<span class="verdict-big">${done}건 중 <span class="verdict ${bad ? "bad" : "ok"}">이상 ${bad}건</span></span>
+      &nbsp;정상 ${done - bad}건 · ${esc(model ? model.name : modelId)}<br>
+      점수 최소 ${fmt(done ? Math.min(...scores) : null)} · 평균 ${fmt(done ? scores.reduce((a, b) => a + b, 0) / done : null)} · 최대 ${fmt(done ? Math.max(...scores) : null)} / 임계치 ${fmt(threshold)}
+      <div class="chart-note">아래 테스트 이력에 노란 줄로 보입니다.</div>`;
+    await afterTest();
+  } finally {
+    $("testChecked").disabled = false;
+    $("testOne").disabled = false;
+    $("testStop").hidden = true;
+  }
+};
+$("testStop").onclick = () => { app.stop = true; };
 
-$("deleteModel").onclick = async () => {
-  const model = state.models.find((m) => m.id === state.modelId);
-  if (!model) return alert("모델 목록에서 지울 모델을 고르세요.");
-  if (model.is_default) return alert("기본 모델(default)은 삭제할 수 없습니다.");
-  const activeHint = model.is_active ? "\n현재 실시간 적용 중인 모델이라 삭제하면 기본 모델(default)로 되돌아갑니다." : "";
-  if (!confirm(`모델 '${model.name}'을(를) 지웁니다. 모델 파일과 추론 기록(${model.infer_count}건)도 함께 지워집니다.${activeHint}\n계속할까요?`)) return;
-  const response = await fetch(`/api/model/models/${model.id}`, { method: "DELETE" });
-  const data = await readJson(response);
-  if (!response.ok) return alert(data.detail || "삭제 실패");
-  setLine($("inferResult"), `모델 '${data.name}'을(를) 지웠습니다.`, "ok");
-  state.modelId = null;
-  $("historyWrap").hidden = true;
-  await Promise.all([loadModels(), search(state.page)]);
+/* ---------------- 테스트 이력(수동만) ---------------- */
+/*
+ * 테스트 이력: 수동 기록만. 체크 = 삭제 대상(지금 페이지 기준, 페이지를 넘기면 비운다).
+ * 삭제는 POST /api/model/history/delete — 서버가 source='manual'만 지운다(실시간 결과는 그대로).
+ */
+const hist = { page: 1, total: 0, checked: new Set(), rows: [] };
+function syncHistChecks() {
+  const ids = hist.rows.map((r) => r.id);
+  const on = ids.filter((id) => hist.checked.has(id)).length;
+  $("histAll").checked = ids.length > 0 && on === ids.length;
+  $("histAll").indeterminate = on > 0 && on < ids.length;
+  $("histChecked").textContent = hist.checked.size;
+  $("histDeleteChecked").disabled = !hist.checked.size;
+  $("histDeleteAll").disabled = !hist.total;
+}
+async function loadHistory(page = 1) {
+  const mac = tList.sensor();
+  hist.checked.clear();
+  if (!mac) {
+    hist.rows = [];
+    hist.total = 0;
+    $("historyBody").innerHTML = '<tr><td colspan="7" class="empty">센서를 고르세요.</td></tr>';
+    $("historyCount").textContent = "0건";
+    $("historyPages").replaceChildren();
+    syncHistChecks();
+    return;
+  }
+  const params = new URLSearchParams({ source: "manual", mac, model_id: $("histModel").value || 0, anomaly: $("histAnomaly").value, page, size: 10 });
+  let data;
+  try {
+    data = await getJson(`/api/model/history?${params}`);
+  } catch (error) {
+    $("historyBody").innerHTML = `<tr><td colspan="7" class="empty">${esc(error.message)}</td></tr>`;
+    return;
+  }
+  hist.page = data.page;
+  hist.total = data.total;
+  hist.rows = data.rows;
+  $("historyCount").textContent = `${data.total}건`;
+  $("historyBody").innerHTML = data.rows.length
+    ? data.rows.map((r) => `<tr data-id="${r.packet_id}" data-infer="${r.id}" class="${app.fresh.has(r.id) ? "fresh" : ""}">
+        <td><input type="checkbox" aria-label="테스트 기록 ${r.id} 선택"></td>
+        <td>${when(r.created_at)}</td>
+        <td title="${esc(r.model_name || "")}">${esc(r.model_name || "(삭제된 모델)")}</td>
+        <td>${when(r.received_at) || "-"}</td>
+        <td class="${r.anomaly ? "abnormal" : ""}">${fmt(r.score)}</td>
+        <td>${fmt(r.threshold)}</td>
+        <td>${verdictHtml(r.anomaly)}</td></tr>`).join("")
+    : '<tr><td colspan="7" class="empty">테스트 기록이 없습니다.</td></tr>';
+  $("historyBody").querySelectorAll("tr[data-id]").forEach((tr) => {
+    const box = tr.querySelector("input");
+    const inferId = Number(tr.dataset.infer);
+    tr.addEventListener("click", (event) => { if (event.target !== box) tList.activate(Number(tr.dataset.id)); });
+    box.addEventListener("change", () => {
+      if (box.checked) hist.checked.add(inferId); else hist.checked.delete(inferId);
+      syncHistChecks();
+    });
+  });
+  renderPages($("historyPages"), data.page, data.pages, loadHistory);
+  syncHistChecks();
+}
+["histModel", "histAnomaly"].forEach((id) => $(id).addEventListener("change", () => loadHistory(1)));
+$("histAll").addEventListener("change", () => {
+  const on = $("histAll").checked;
+  hist.rows.forEach((r) => (on ? hist.checked.add(r.id) : hist.checked.delete(r.id)));
+  $("historyBody").querySelectorAll("tr[data-infer] input").forEach((box) => { box.checked = on; });
+  syncHistChecks();
+});
+
+async function deleteHistory(body, text) {
+  if (!confirm(`${text}\n실시간 자동 추론 결과는 지우지 않습니다. 계속할까요?`)) return;
+  const { response, data } = await postJson("/api/model/history/delete", body);
+  if (!response.ok) return setLine($("testStatus"), data.detail || "이력 삭제 실패", "bad");
+  setLine($("testStatus"), `테스트 이력 ${data.deleted}건을 지웠습니다.`, "ok");
+  // 지운 기록이 목록의 '테스트' 칸(마지막 테스트 결과)에 쓰였을 수 있어 둘 다 다시 읽는다.
+  await Promise.all([loadHistory(hist.page), tList.search(tList.page)]);
+}
+$("histDeleteChecked").onclick = () => {
+  if (!hist.checked.size) return;
+  deleteHistory({ ids: [...hist.checked] }, `고른 테스트 이력 ${hist.checked.size}건을 지웁니다.`);
+};
+$("histDeleteAll").onclick = () => {
+  const mac = tList.sensor();
+  if (!mac || !hist.total) return;
+  const model = $("histModel").selectedOptions[0];
+  const cond = [`센서 ${deviceName(mac)}`, `모델 ${model && model.value ? model.textContent : "전체"}`,
+    `판정 ${$("histAnomaly").selectedOptions[0].textContent}`].join(" · ");
+  deleteHistory({ mac, model_id: $("histModel").value || null, anomaly: $("histAnomaly").value },
+    `조건(${cond})에 맞는 테스트 이력 ${hist.total}건을 모두 지웁니다.`);
 };
 
-/* ---------------- AI 서버·기본값 ---------------- */
+/** '이 모델로 테스트'(모달·설정에서): 추론 테스트 탭 센서·모델을 맞춘다. */
+async function goTest(mac, modelId) {
+  setTab("infer");
+  if (mac && mac !== "*" && app.devices.some((d) => d.mac === mac) && tList.sensor() !== mac) {
+    $("tSensor").value = mac;
+    tList.checked.clear();
+    tList.activeId = null;
+    tList.changed();
+  }
+  await loadTestModels(modelId);
+}
+
+/* ---------------- 설정 > 진단모델에서 넘어올 때 ---------------- */
+/** 학습 데이터 보기: 데이터 확인을 그 센서·기간으로 열고 학습 데이터를 체크해 둔다. */
+async function showTrainData(modelId) {
+  const data = await getJson(`/api/model/models/${modelId}/packets`).catch((error) => { alert(error.message); return null; });
+  if (!data) return;
+  if (!data.ids.length) return alert("학습 데이터 원본이 남아 있지 않습니다.");
+  const mac = data.model.mac;
+  if (!app.devices.some((d) => d.mac === mac)) return alert("이 모델의 센서가 센서 목록(이름 붙인 센서)에 없습니다.");
+  const times = data.ids.map(([, at]) => at).sort();
+  $("dSensor").value = mac;
+  dList.activeId = null;
+  $("dStart").value = String(times[0]).slice(0, 16);
+  $("dEnd").value = String(times[times.length - 1]).slice(0, 16);
+  ["dAnalyzed", "dAnomaly", "dScoreMin", "dScoreMax"].forEach((id) => { $(id).value = ""; });
+  dList.setChecked(data.ids);
+  setTab("data");
+  showSensorNote();
+  await dList.search(1);
+}
+/** sessionStorage 'model-goto'(설정 > 진단모델이 넣음)를 한 번 읽어 탭·센서·모델을 맞춘다. */
+async function applyGoto() {
+  let go = null;
+  try {
+    go = JSON.parse(sessionStorage.getItem("model-goto") || "null");
+    sessionStorage.removeItem("model-goto");
+  } catch (_error) {
+    go = null;
+  }
+  if (!go) return;
+  if (go.train_of) return showTrainData(go.train_of);
+  if (go.tab === "infer") return goTest(go.mac, go.model_id);
+}
+
+/* ---------------- 센서·AI 서버 ---------------- */
+async function loadDevices() {
+  // 이름 붙인 초음파 센서(설정 > 장치에서 이름을 붙이면 나온다).
+  app.devices = await getJson("/api/db/devices?named=true&last_sensor=ULTRASONIC");
+  const options = app.devices.map((d) => `<option value="${esc(d.mac)}">${esc(d.display_name || d.mac)} · ${esc(d.mac)}</option>`).join("");
+  $("dSensor").innerHTML = '<option value="">센서를 선택하세요</option>' + options;
+  $("tSensor").innerHTML = '<option value="">센서를 선택하세요</option>' + options;
+  // 센서 현황 카드에서 왔으면 그 센서를 고른다(site.js가 sessionStorage 'model-focus'에 한 번 넣는다).
+  let focus = "";
+  try {
+    focus = (JSON.parse(sessionStorage.getItem("model-focus") || "null") || {}).mac || "";
+    sessionStorage.removeItem("model-focus");
+  } catch (_) {
+    focus = "";
+  }
+  const pick = app.devices.some((d) => d.mac === focus) ? focus : app.devices.length === 1 ? app.devices[0].mac : "";
+  $("dSensor").value = pick;
+  $("tSensor").value = pick;
+  showSensorNote();
+  dList.search(1);
+  await loadTestModels();
+  await applyGoto();
+}
+
 async function loadStatus() {
   const chip = $("aiStatus");
   try {
@@ -410,12 +767,12 @@ async function loadStatus() {
     if (d.query != null) $("query").value = d.query;
     if (d.filters != null) $("filter").value = d.filters;
     if (d.epochs != null) $("epochs").value = d.epochs;
-  } catch (error) {
+  } catch (_error) {
     chip.dataset.ok = "0";
     chip.textContent = "AI 서버 상태 확인 실패";
   }
 }
 
-setDefaultDates();
+setTab(location.hash.slice(1));
 loadStatus();
-loadDevices().catch((error) => console.error("기기 목록 조회 실패:", error));
+loadDevices().catch((error) => console.error("센서 목록 조회 실패:", error));

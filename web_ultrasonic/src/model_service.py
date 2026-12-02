@@ -38,6 +38,7 @@ AI_SERVER_URL = os.environ.get("AI_SERVER_URL", "").strip() or "http://127.0.0.1
 TRAIN_TIMEOUT_S = 1800
 INFER_TIMEOUT_S = 120
 MAX_TRAIN_PACKETS = 500
+IDS_LIMIT = 5000  # 목록 '조회 결과 전체 선택'이 한 번에 받는 id 수 상한
 AUTO_INFER_QUEUE_SIZE = 200
 AUTO_INFER_ERROR_LOG_INTERVAL_S = 30.0
 
@@ -85,6 +86,7 @@ def _ensure_tables(store):
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 packet_id INTEGER NOT NULL,
                 model_id INTEGER NOT NULL REFERENCES ai_model(id) ON DELETE CASCADE,
+                source TEXT NOT NULL DEFAULT 'auto',
                 score REAL NOT NULL,
                 threshold REAL,
                 anomaly INTEGER NOT NULL DEFAULT 0,
@@ -94,6 +96,14 @@ def _ensure_tables(store):
             CREATE INDEX IF NOT EXISTS idx_ai_infer_model ON ai_infer(model_id, id);
             """
         )
+        cols = {row["name"] for row in store._conn.execute("PRAGMA table_info(ai_infer)")}
+        if "source" not in cols:
+            store._conn.execute("ALTER TABLE ai_infer ADD COLUMN source TEXT NOT NULL DEFAULT 'auto'")
+        # 학습 때 AI 서버가 돌려준 점수 목록(JSON). 모델 생성·관리 탭의 점수 분포 그래프용(2026-12-02).
+        cols = {row["name"] for row in store._conn.execute("PRAGMA table_info(ai_model)")}
+        if "train_scores" not in cols:
+            store._conn.execute("ALTER TABLE ai_model ADD COLUMN train_scores TEXT NOT NULL DEFAULT ''")
+        store._conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_infer_packet_source ON ai_infer(packet_id, source, id)")
         store._conn.commit()
 
 
@@ -367,7 +377,7 @@ class ModelService:
             return None
         self._warned_missing.discard(warn_key)
         try:
-            result = self.infer(model["id"], packet_id)
+            result = self.infer(model["id"], packet_id, source="auto")
         except Exception as exc:
             self._emit_error_throttled(("infer_err", file_key), f"{mac} 자동 추론 실패({model['name']}): {exc}")
             return None
@@ -394,10 +404,15 @@ class ModelService:
                 self._queue.task_done()
 
     # ---------------- 수신 데이터 ----------------
-    def packets(self, mac, start="", end="", analyzed="", anomaly="", score_min=None, score_max=None, page=1, size=10):
-        """초음파 패킷 목록(최신순)과 그 패킷의 마지막 추론 결과. 화면 '수신 목록' 한 페이지."""
+    def packets(self, mac, start="", end="", analyzed="", anomaly="", score_min=None, score_max=None, page=1, size=10,
+                manual_model=None, ids=False):
+        """초음파 패킷 목록(최신순)과 그 패킷의 마지막 실시간 추론 결과. 화면 '수신 목록' 한 페이지.
+
+        - manual_model: 모델 id를 주면 그 모델로 한 마지막 테스트(수동) 결과도 붙인다(t_score·t_threshold·t_anomaly, 추론 테스트 탭).
+        - ids=True: 페이지 대신 조건에 맞는 전체 [id, 수신 시각] 목록(최대 IDS_LIMIT건). 목록 머리 체크박스 '조회 결과 전체 선택'용.
+        """
         if not mac:
-            return {"total": 0, "page": 1, "size": size, "rows": []}
+            return {"total": 0, "page": 1, "pages": 1, "size": size, "rows": [], "ids": []}
         where = ["p.mac = ?", "p.sensor_type = 'ULTRASONIC'"]
         args = [mac]
         if start:
@@ -421,20 +436,38 @@ class ModelService:
             args.append(float(score_max))
         base = f"""
             FROM packet p
-            LEFT JOIN ai_infer i ON i.id = (SELECT MAX(id) FROM ai_infer WHERE packet_id = p.id)
+            LEFT JOIN ai_infer i ON i.id = (SELECT MAX(id) FROM ai_infer WHERE packet_id = p.id AND source = 'auto')
             LEFT JOIN ai_model m ON m.id = i.model_id
             WHERE {' AND '.join(where)}
         """
+        if ids:
+            with self.store.lock:
+                total = self.store._conn.execute(f"SELECT COUNT(*) {base}", args).fetchone()[0]
+                rows = self.store._conn.execute(
+                    f"SELECT p.id, p.received_at {base} ORDER BY p.received_at DESC, p.id DESC LIMIT ?",
+                    args + [IDS_LIMIT],
+                ).fetchall()
+            return {"total": total, "limit": IDS_LIMIT, "ids": [[r["id"], r["received_at"]] for r in rows]}
+        manual_sql, manual_args = "NULL AS t_score, NULL AS t_threshold, NULL AS t_anomaly, NULL AS t_at", []
+        if manual_model not in (None, "", 0, "0"):
+            manual_sql = """t.score AS t_score, t.threshold AS t_threshold, t.anomaly AS t_anomaly, t.created_at AS t_at"""
+            base_select_join = """LEFT JOIN ai_infer t ON t.id = (SELECT MAX(id) FROM ai_infer
+                                  WHERE packet_id = p.id AND source = 'manual' AND model_id = ?)"""
+            manual_args = [int(manual_model)]
+        else:
+            base_select_join = ""
         size = max(1, min(int(size or 10), 100))
         with self.store.lock:
             total = self.store._conn.execute(f"SELECT COUNT(*) {base}", args).fetchone()[0]
             pages = max(1, -(-total // size))
             page = max(1, min(int(page or 1), pages))
+            # 수동 결과 JOIN은 WHERE 앞에 들어가야 해서 base의 FROM 줄 뒤에 끼운다.
+            joined = base.replace("FROM packet p", f"FROM packet p {base_select_join}", 1)
             rows = self.store._conn.execute(
                 f"""SELECT p.id, p.received_at, i.score, i.threshold, i.anomaly, i.created_at AS infer_at,
-                           m.name AS model_name {base}
+                           m.name AS model_name, {manual_sql} {joined}
                     ORDER BY p.received_at DESC, p.id DESC LIMIT ? OFFSET ?""",
-                args + [size, (page - 1) * size],
+                manual_args + args + [size, (page - 1) * size],
             ).fetchall()
         return {"total": total, "page": page, "pages": pages, "size": size, "rows": [dict(r) for r in rows]}
 
@@ -463,7 +496,7 @@ class ModelService:
         clean = lambda values: [None if not np.isfinite(v) else round(float(v), 6) for v in values]
         with self.store.lock:
             history = self.store._conn.execute(
-                """SELECT i.id, i.score, i.threshold, i.anomaly, i.created_at, m.name AS model_name
+                """SELECT i.id, i.source, i.score, i.threshold, i.anomaly, i.created_at, m.name AS model_name
                    FROM ai_infer i JOIN ai_model m ON m.id = i.model_id
                    WHERE i.packet_id = ? ORDER BY i.id DESC LIMIT 20""",
                 (row["id"],),
@@ -494,13 +527,21 @@ class ModelService:
                                  WHERE i.model_id = m.id AND p.mac = ?)
                             ELSE
                                 (SELECT COUNT(*) FROM ai_infer i WHERE i.model_id = m.id)
-                            END AS infer_count
+                            END AS infer_count,
+                            CASE WHEN m.file_key = 'default' THEN
+                                (SELECT COUNT(*) FROM device d WHERE TRIM(d.display_name) <> '' AND d.active_model_id IS NULL)
+                            ELSE (SELECT COUNT(*) FROM device d WHERE d.active_model_id = m.id) END AS applied_count,
+                            (SELECT display_name FROM device d WHERE d.mac = m.mac) AS mac_name
                      FROM ai_model m
                      WHERE m.mac = ? OR m.file_key = ?
                      ORDER BY CASE WHEN m.file_key = ? THEN 0 ELSE 1 END, m.id DESC"""
             args = [DEFAULT_MODEL_KEY, mac, mac, DEFAULT_MODEL_KEY, DEFAULT_MODEL_KEY]
         else:
-            sql = """SELECT m.*, (SELECT COUNT(*) FROM ai_infer i WHERE i.model_id = m.id) AS infer_count
+            sql = """SELECT m.*, (SELECT COUNT(*) FROM ai_infer i WHERE i.model_id = m.id) AS infer_count,
+                            CASE WHEN m.file_key = 'default' THEN
+                                (SELECT COUNT(*) FROM device d WHERE TRIM(d.display_name) <> '' AND d.active_model_id IS NULL)
+                            ELSE (SELECT COUNT(*) FROM device d WHERE d.active_model_id = m.id) END AS applied_count,
+                            (SELECT display_name FROM device d WHERE d.mac = m.mac) AS mac_name
                      FROM ai_model m
                      ORDER BY CASE WHEN m.file_key = ? THEN 0 ELSE 1 END, m.id DESC"""
             args = [DEFAULT_MODEL_KEY]
@@ -508,6 +549,7 @@ class ModelService:
             rows = [dict(r) for r in self.store._conn.execute(sql, args).fetchall()]
         for row in rows:
             row["params"] = json.loads(row.get("params") or "{}")
+            row.pop("train_scores", None)  # 목록에는 필요 없다(상세 /api/model/models/{id}에서 준다)
             is_default = row.get("file_key") == DEFAULT_MODEL_KEY
             file_ok, ckpt_ok, proto_ok = self._file_status(row.get("file_key"))
             row["is_default"] = is_default
@@ -597,14 +639,99 @@ class ModelService:
                 self.store._conn.commit()
             raise
         threshold = float(result.get("max"))
+        # 학습 점수 목록은 분포 그래프용으로 남긴다(최대 2000개, 소수 6자리).
+        scores = [round(float(s), 6) for s in (result.get("scores") or []) if np.isfinite(float(s))][:2000]
         with self.store.lock:
             self.store._conn.execute(
                 """UPDATE ai_model SET status = 'ready', error = '', score_min = ?, score_max = ?, score_mean = ?,
-                   threshold = ?, trained_at = ? WHERE id = ?""",
-                (float(result.get("min")), threshold, float(result.get("mean")), threshold, _now(), model_id),
+                   threshold = ?, trained_at = ?, train_scores = ? WHERE id = ?""",
+                (float(result.get("min")), threshold, float(result.get("mean")), threshold, _now(),
+                 json.dumps(scores), model_id),
             )
             self.store._conn.commit()
+        return self.model_detail(model_id)
+
+    def model_detail(self, model_id, mac=""):
+        """모델 하나의 상세(모델 생성·관리 탭 오른쪽 칸).
+
+        학습값, 파일 상태, 학습 데이터 수·기간, 학습 점수 목록(분포), 추론 수(자동·수동·이상),
+        이 모델을 실시간으로 쓰는 센서 목록. 기본 모델은 mac을 주면 그 센서 기준 추론 수를 센다.
+        """
+        model = self._model(model_id)
+        mac = str(mac or "").strip()
+        is_default = model.get("file_key") == DEFAULT_MODEL_KEY
+        item = dict(model)
+        item["params"] = json.loads(item.get("params") or "{}")
+        try:
+            item["train_scores"] = json.loads(item.get("train_scores") or "[]")
+        except ValueError:
+            item["train_scores"] = []
+        file_ok, ckpt_ok, proto_ok = self._file_status(item.get("file_key"))
+        item.update(is_default=is_default, file_ok=file_ok, ckpt_ok=ckpt_ok, proto_ok=proto_ok)
+        count_where, count_args = "i.model_id = ?", [model["id"]]
+        if is_default and mac:
+            count_where += " AND p.mac = ?"
+            count_args.append(mac)
+        with self.store.lock:
+            span = self.store._conn.execute(
+                """SELECT MIN(p.received_at) AS first_at, MAX(p.received_at) AS last_at, COUNT(p.id) AS found
+                   FROM ai_model_packet mp LEFT JOIN packet p ON p.id = mp.packet_id WHERE mp.model_id = ?""",
+                (model["id"],),
+            ).fetchone()
+            counts = self.store._conn.execute(
+                f"""SELECT COUNT(*) AS total,
+                           COALESCE(SUM(i.source = 'auto'), 0) AS auto,
+                           COALESCE(SUM(i.source = 'manual'), 0) AS manual,
+                           COALESCE(SUM(i.anomaly = 1), 0) AS anomaly,
+                           MAX(i.created_at) AS last_at
+                    FROM ai_infer i LEFT JOIN packet p ON p.id = i.packet_id WHERE {count_where}""",
+                count_args,
+            ).fetchone()
+            if is_default:
+                users = self.store._conn.execute(
+                    """SELECT mac, display_name FROM device
+                       WHERE TRIM(display_name) <> '' AND active_model_id IS NULL ORDER BY display_name"""
+                ).fetchall()
+            else:
+                users = self.store._conn.execute(
+                    "SELECT mac, display_name FROM device WHERE active_model_id = ? ORDER BY display_name",
+                    (model["id"],),
+                ).fetchall()
+        item["train_first_at"] = span["first_at"]
+        item["train_last_at"] = span["last_at"]
+        item["train_found"] = int(span["found"] or 0)
+        item["infer"] = dict(counts)
+        item["applied_to"] = [dict(u) for u in users]
+        return item
+
+    def rename(self, model_id, name):
+        """모델 이름을 바꾼다(모델 관리 탭). 파일 이름(model_{id})은 그대로라 이름에 한글·공백이 있어도 된다."""
+        name = str(name or "").strip()
+        if not name:
+            raise ValueError("모델명을 입력하세요")
+        if len(name) > 60:
+            raise ValueError("모델명은 60자 이하로 입력하세요")
+        model = self._model(model_id)
+        if model.get("file_key") == DEFAULT_MODEL_KEY:
+            raise ValueError("기본 모델(default)의 이름은 바꿀 수 없습니다")
+        with self.store.lock:
+            if self.store._conn.execute("SELECT 1 FROM ai_model WHERE name = ? AND id <> ?", (name, model["id"])).fetchone():
+                raise ValueError(f"같은 이름의 모델이 있습니다: {name}")
+            self.store._conn.execute("UPDATE ai_model SET name = ? WHERE id = ?", (name, model["id"]))
+            self.store._conn.commit()
         return self._model(model_id)
+
+    def model_packets(self, model_id):
+        """모델을 만들 때 쓴 학습 데이터 [id, 수신 시각] 목록(모델 관리 '학습 데이터 보기')."""
+        model = self._model(model_id)
+        with self.store.lock:
+            rows = self.store._conn.execute(
+                """SELECT p.id, p.received_at FROM ai_model_packet mp JOIN packet p ON p.id = mp.packet_id
+                   WHERE mp.model_id = ? ORDER BY p.received_at DESC""",
+                (model["id"],),
+            ).fetchall()
+        return {"model": {"id": model["id"], "name": model["name"], "mac": model["mac"]},
+                "ids": [[r["id"], r["received_at"]] for r in rows]}
 
     def set_threshold(self, model_id, value):
         try:
@@ -639,8 +766,14 @@ class ModelService:
                     pass
         return {"deleted": model["id"], "name": model["name"]}
 
-    def infer(self, model_id, packet_id):
-        """패킷 하나를 모델 하나로 추론한다(AI 서버 /infer). 점수 ≥ 임계치면 이상."""
+    def infer(self, model_id, packet_id, source="manual"):
+        """패킷 하나를 모델 하나로 추론한다(AI 서버 /infer). 점수 ≥ 임계치면 이상.
+
+        source: 'auto' = 실시간 자동 추론(수신 목록·센서 현황 공식 결과),
+                'manual' = 화면 '추론' 버튼 수동 테스트(추론이력에만 별도 기록, 운영 데이터 변경 안 함).
+        """
+        if source not in ("auto", "manual"):
+            raise ValueError("추론 구분(source)은 auto 또는 manual이어야 합니다")
         model = self._model(model_id)
         if model["status"] != "ready":
             raise ValueError(f"모델 '{model['name']}'은(는) 사용할 수 없는 상태입니다({model['status']})")
@@ -660,28 +793,95 @@ class ModelService:
         anomaly = 1 if threshold is not None and score >= float(threshold) else 0
         with self.store.lock:
             cursor = self.store._conn.execute(
-                "INSERT INTO ai_infer(packet_id, model_id, score, threshold, anomaly, created_at) VALUES (?,?,?,?,?,?)",
-                (row["id"], model["id"], score, threshold, anomaly, _now()),
+                "INSERT INTO ai_infer(packet_id, model_id, source, score, threshold, anomaly, created_at) VALUES (?,?,?,?,?,?,?)",
+                (row["id"], model["id"], source, score, threshold, anomaly, _now()),
             )
             self.store._conn.commit()
         return {"id": int(cursor.lastrowid), "packet_id": row["id"], "received_at": row["received_at"],
-                "model_id": model["id"], "model_name": model["name"], "score": score,
-                "threshold": threshold, "anomaly": anomaly}
+                "model_id": model["id"], "model_name": model["name"], "source": source,
+                "score": score, "threshold": threshold, "anomaly": anomaly}
 
-    def history(self, model_id, limit=100, mac=""):
-        """모델 하나의 추론 기록(최신순). mac을 주면 그 센서의 패킷만."""
-        model = self._model(model_id)
+    def delete_manual_history(self, ids=None, mac="", model_id=None, anomaly=""):
+        """테스트(수동) 추론 기록을 지운다(추론 테스트 탭 '테스트 이력').
+
+        - ids를 주면 그 기록만, 없으면 조건(mac = 데이터의 센서, model_id, anomaly 'Y'/'N')에 맞는 수동 기록 전부.
+        - 실시간(auto) 기록은 센서 현황·수신 목록 판정의 근거라 어떤 경우에도 지우지 않는다(WHERE source = 'manual' 고정).
+        - 조건 전체 삭제는 실수로 모든 센서 기록을 지우지 않도록 mac을 반드시 받는다.
+        """
+        where, args = ["source = 'manual'"], []
+        if ids is not None:
+            clean = sorted({int(x) for x in ids})
+            if not clean:
+                raise ValueError("지울 테스트 기록을 고르세요")
+            if len(clean) > 5000:
+                raise ValueError("한 번에 5000건까지 지울 수 있습니다")
+            where.append(f"id IN ({','.join('?' for _ in clean)})")
+            args.extend(clean)
+        else:
+            mac = str(mac or "").strip()
+            if not mac:
+                raise ValueError("센서를 고르세요")
+            where.append("packet_id IN (SELECT id FROM packet WHERE mac = ?)")
+            args.append(mac)
+            if model_id not in (None, "", 0, "0"):
+                where.append("model_id = ?")
+                args.append(int(model_id))
+            if anomaly in ("Y", "N"):
+                where.append("anomaly = ?")
+                args.append(1 if anomaly == "Y" else 0)
+        with self.store.lock:
+            deleted = self.store._conn.execute(f"DELETE FROM ai_infer WHERE {' AND '.join(where)}", args).rowcount
+            self.store._conn.commit()
+        return {"deleted": int(deleted)}
+
+    def history(self, model_id=None, limit=100, mac="", source="", start="", end="", anomaly="", page=1, size=None):
+        """추론 기록(최신순, 추론 테스트·이력 탭).
+
+        거르기: model_id(없으면 전체 모델), mac(데이터의 센서), source(auto/manual), start·end(추론 시각),
+        anomaly('Y'/'N'). size를 주면 페이지로 나누고(total·pages 포함), 없으면 limit건까지(예전 호출 호환).
+        """
         mac = str(mac or "").strip()
-        where = ["i.model_id = ?"]
-        args = [model["id"]]
+        source = str(source or "").strip()
+        where, args = ["1=1"], []
+        model = None
+        if model_id not in (None, "", 0, "0"):
+            model = self._model(model_id)
+            where.append("i.model_id = ?")
+            args.append(model["id"])
         if mac:
             where.append("p.mac = ?")
             args.append(mac)
+        if source in ("auto", "manual"):
+            where.append("i.source = ?")
+            args.append(source)
+        if start:
+            where.append("i.created_at >= ?")
+            args.append(str(start))
+        if end:
+            where.append("i.created_at <= ?")
+            args.append(str(end) + (":59" if len(str(end)) == 16 else ""))
+        if anomaly in ("Y", "N"):
+            where.append("i.anomaly = ?")
+            args.append(1 if anomaly == "Y" else 0)
+        base = f"""FROM ai_infer i LEFT JOIN packet p ON p.id = i.packet_id LEFT JOIN ai_model m ON m.id = i.model_id
+                   WHERE {' AND '.join(where)}"""
+        select = """SELECT i.id, i.packet_id, i.model_id, m.name AS model_name, i.source, p.mac, p.received_at,
+                           i.score, i.threshold, i.anomaly, i.created_at"""
         with self.store.lock:
-            rows = self.store._conn.execute(
-                f"""SELECT i.id, i.packet_id, p.mac, p.received_at, i.score, i.threshold, i.anomaly, i.created_at
-                    FROM ai_infer i LEFT JOIN packet p ON p.id = i.packet_id
-                    WHERE {' AND '.join(where)} ORDER BY i.id DESC LIMIT ?""",
-                args + [max(1, min(int(limit), 500))],
-            ).fetchall()
-        return {"model": {"id": model["id"], "name": model["name"]}, "rows": [dict(r) for r in rows]}
+            if size:
+                size = max(1, min(int(size), 500))
+                total = self.store._conn.execute(f"SELECT COUNT(*) {base}", args).fetchone()[0]
+                pages = max(1, -(-total // size))
+                page = max(1, min(int(page or 1), pages))
+                rows = self.store._conn.execute(
+                    f"{select} {base} ORDER BY i.id DESC LIMIT ? OFFSET ?", args + [size, (page - 1) * size]
+                ).fetchall()
+            else:
+                rows = self.store._conn.execute(
+                    f"{select} {base} ORDER BY i.id DESC LIMIT ?", args + [max(1, min(int(limit), 500))]
+                ).fetchall()
+                total, page, pages = len(rows), 1, 1
+        return {
+            "model": None if model is None else {"id": model["id"], "name": model["name"]},
+            "total": total, "page": page, "pages": pages, "rows": [dict(r) for r in rows],
+        }

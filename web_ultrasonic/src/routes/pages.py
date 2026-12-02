@@ -30,18 +30,23 @@ def model_page():
     return FileResponse(FRONT / "model.html")
 
 
+@router.get("/dashboard")
+def dashboard_page():
+    """초음파 통계: 매시간 집계된 전체 합산 dB SPL, 최대 피크 dB & 피크 주파수, 3개 주파수 대역별 dB."""
+    return FileResponse(FRONT / "dashboard.html")
+
+
 @router.get("/settings")
 def settings_page():
-    """장치 이름·위치·사진, 화면 표시, 평면도 배치."""
+    """장치 이름·위치·사진, 화면 표시, 평면도 배치, 실시간 자동 추론 설정."""
     return FileResponse(FRONT / "settings.html")
 
 
 @router.get("/generator")
 @router.get("/studio")
-@router.get("/dashboard")
 @router.get("/dashboard-old")
 def removed_page():
-    """지운 화면(진동 분석·통계). 진단모델로 보낸다."""
+    """지운 화면(진동 분석·구 통계). 진단모델로 보낸다."""
     return RedirectResponse("/model", status_code=307)
 
 

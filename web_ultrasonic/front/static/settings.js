@@ -361,10 +361,10 @@ document.querySelector("#addDevice").onclick = async () => {
 };
 
 
-/* ---------- 설정 탭(장치·수신 / 장치 표시 / 평면도 배치) ----------
- * 주소 끝 #devices #display #plan 으로 바로 연다(대문의 ⚙ 버튼은 /settings#plan).
- * 평면도 배치 탭은 static/site.js(편집 모드)가 그린다. */
-const TABS = ["devices", "display", "plan"];
+/* ---------- 설정 탭(장치·수신 / 장치 표시 / 평면도 배치 / 진단모델) ----------
+ * 주소 끝 #devices #display #plan #models 로 바로 연다(대문의 ⚙ 버튼은 /settings#plan).
+ * 평면도 배치 탭은 static/site.js(편집 모드), 진단모델 탭은 static/model-manage.js가 그린다(2026-12-02). */
+const TABS = ["devices", "display", "plan", "models"];
 function showTab(name) {
   const tab = TABS.includes(name) ? name : "devices";
   document.querySelectorAll("[data-tab]").forEach((button) => button.classList.toggle("active", button.dataset.tab === tab));
@@ -372,6 +372,7 @@ function showTab(name) {
   // 두 탭이 같은 장치 정보를 보이므로, 탭을 열 때마다 서버 값으로 다시 그린다(다른 탭에서 바꾼 것 반영).
   if (tab === "devices") load().catch((error) => note(error.message));
   if (tab === "display") loadDisplay().catch((error) => displayNote(error.message));
+  if (tab === "models" && window.ModelManage) window.ModelManage.load();
 }
 document.querySelectorAll("[data-tab]").forEach((button) => {
   button.addEventListener("click", () => {

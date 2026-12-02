@@ -43,9 +43,12 @@ def model_set_active(body: dict):
 
 @router.get("/api/model/packets")
 def model_packets(mac: str = "", start: str = "", end: str = "", analyzed: str = "", anomaly: str = "",
-                  score_min: str = "", score_max: str = "", page: int = 1, size: int = 10):
-    """초음파 수신 데이터 목록(최신순, 페이지)과 마지막 추론 결과."""
-    return _run(service.packets, mac, start, end, analyzed, anomaly, score_min or None, score_max or None, page, size)
+                  score_min: str = "", score_max: str = "", page: int = 1, size: int = 10,
+                  manual_model: int = 0, ids: int = 0):
+    """초음파 수신 데이터 목록(최신순, 페이지)과 마지막 실시간 추론 결과.
+    manual_model: 그 모델의 마지막 테스트 결과도 붙임. ids=1: 조건에 맞는 전체 [id, 수신 시각](전체 선택용)."""
+    return _run(service.packets, mac, start, end, analyzed, anomaly, score_min or None, score_max or None, page, size,
+                manual_model or None, bool(ids))
 
 
 @router.get("/api/model/packet/{packet_id}")
@@ -60,6 +63,24 @@ def model_list(mac: str = ""):
     return service.models(mac)
 
 
+@router.get("/api/model/models/{model_id}")
+def model_detail(model_id: int, mac: str = ""):
+    """모델 하나의 상세: 학습값·파일 상태·학습 데이터 기간·학습 점수(분포)·추론 수·적용 중인 센서."""
+    return _run(service.model_detail, model_id, mac)
+
+
+@router.get("/api/model/models/{model_id}/packets")
+def model_train_packets(model_id: int):
+    """모델을 만들 때 쓴 학습 데이터 [id, 수신 시각] 목록."""
+    return _run(service.model_packets, model_id)
+
+
+@router.post("/api/model/models/{model_id}/rename")
+def model_rename(model_id: int, body: dict):
+    """모델 이름 변경(기본 모델 제외, 중복 불가)."""
+    return _run(service.rename, model_id, body.get("name"))
+
+
 @router.post("/api/model/train")
 def model_train(body: dict):
     """체크한 패킷으로 모델 생성. 끝날 때까지 기다린다(def라 스레드 풀에서 돈다)."""
@@ -68,8 +89,8 @@ def model_train(body: dict):
 
 @router.post("/api/model/infer")
 def model_infer(body: dict):
-    """패킷 하나 × 모델 하나 추론."""
-    return _run(service.infer, body.get("model_id"), body.get("packet_id"))
+    """화면 수동 테스트 추론(source='manual'). 실시간 수신 목록·센서 현황에는 반영되지 않는다."""
+    return _run(service.infer, body.get("model_id"), body.get("packet_id"), "manual")
 
 
 @router.post("/api/model/models/{model_id}/threshold")
@@ -84,7 +105,18 @@ def model_delete(model_id: int):
     return _run(service.delete, model_id)
 
 
+@router.post("/api/model/history/delete")
+def model_history_delete(body: dict):
+    """테스트(수동) 추론 기록 삭제. {ids:[...]} = 고른 것만, {mac, model_id, anomaly} = 조건 전체.
+    실시간(auto) 기록은 지우지 않는다."""
+    ids = body.get("ids")
+    return _run(service.delete_manual_history, ids if ids is not None else None,
+                body.get("mac"), body.get("model_id"), body.get("anomaly", ""))
+
+
 @router.get("/api/model/history")
-def model_history(model_id: int, limit: int = 100, mac: str = ""):
-    """모델 하나의 추론 기록(mac을 주면 그 센서의 패킷만)."""
-    return _run(service.history, model_id, limit, mac)
+def model_history(model_id: int = 0, limit: int = 100, mac: str = "", source: str = "", start: str = "",
+                  end: str = "", anomaly: str = "", page: int = 1, size: int = 0):
+    """추론 기록(최신순). model_id 0이면 전체 모델. mac·source(auto/manual)·기간(추론 시각)·anomaly(Y/N) 거르기.
+    size를 주면 페이지(total·pages 포함)."""
+    return _run(service.history, model_id or None, limit, mac, source, start, end, anomaly, page, size or None)

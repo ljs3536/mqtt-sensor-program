@@ -851,8 +851,149 @@ body.layout-pin .packet-info .info-chip { flex: 0 0 auto; white-space: nowrap; }
 /* COMMPATH 칸은 MODE 1일 때만 보인다. .cmd-grid label의 display가 hidden을 덮지 않게 한다. */
 .mon-cmd .cmd-grid [hidden] { display: none !important; }
 .mon-cmd .ultra-note { grid-column: 1 / -1; margin: 0; }
-/* 초음파 dB SPL 환산 설정(2026-12-02, 분석 화면 설정 서랍) */
-.ultra-db label { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; }
-.ultra-db textarea { width: 100%; box-sizing: border-box; font-family: ui-monospace, Consolas, monospace; font-size: 12px; resize: vertical; }
-.ultra-db #ultraDbNote[data-tone="bad"] { color: #dc2626; }
-.ultra-db #ultraDbNote[data-tone="ok"] { color: #15803d; }
+/* 초음파 dB SPL 환산 설정(2026-12-02, 수신 모니터·진단모델 공용, 기본 접힘) */
+.chart-head-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin: 4px 0 4px;
+}
+.chart-head-row h2 {
+  margin: 0;
+  font-size: 14px;
+}
+.chart-head-row .unit-select {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.chart-head-row .unit-select select {
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+  width: auto;
+}
+.chart-head-row .unit-formula {
+  font-size: 11px;
+  color: #64748b;
+}
+.db-settings {
+  margin-top: 8px;
+  font-size: 12px;
+  border: 1px solid #d5dee8;
+  border-radius: 7px;
+  padding: 6px 10px 8px;
+}
+.db-settings summary {
+  cursor: pointer;
+  color: #1f5f8f;
+  font-size: 13px;
+}
+.db-settings .db-grid {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  gap: 6px 8px;
+  align-items: start;
+  margin-top: 6px;
+}
+.db-settings .db-label {
+  font-size: 12px;
+  padding-top: 6px;
+}
+.db-settings .db-grid > input {
+  width: 120px;
+  height: 28px;
+}
+.corr-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.corr-add {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.corr-add label {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+}
+.corr-add input {
+  width: 90px;
+  height: 28px;
+}
+.corr-add button {
+  height: 28px;
+}
+.corr-add #corrAdd {
+  min-width: 34px;
+  font-size: 17px;
+  font-weight: 700;
+  padding: 0 8px;
+}
+.corr-table {
+  width: 100%;
+  max-width: 360px;
+  border-collapse: collapse;
+  border: 1px solid #d5dee8;
+  font-size: 12px;
+}
+.corr-table th,
+.corr-table td {
+  padding: 3px 6px;
+  text-align: center;
+  border-bottom: 1px solid #dce5ee;
+  border-right: 1px solid #dce5ee;
+}
+.corr-table th:last-child,
+.corr-table td:last-child {
+  border-right: 0;
+}
+.corr-table th {
+  background: #e5ebf2;
+  color: #1e3348;
+}
+.corr-table input {
+  height: 24px;
+  width: 90px;
+  text-align: right;
+}
+.corr-table button {
+  height: 24px;
+  min-width: 0;
+  padding: 0 8px;
+}
+.corr-table td.empty {
+  color: #64748b;
+  padding: 8px 6px;
+}
+.db-settings .db-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  grid-column: 1 / -1;
+}
+.db-settings .db-actions button {
+  height: 28px;
+}
+#ultraDbNote[data-tone="bad"] { color: #dc2626; }
+#ultraDbNote[data-tone="ok"] { color: #15803d; }
+#ultraDbNote[data-tone="warn"] { color: #b45309; }
+html[data-theme="gray"] .corr-table th { background: #dfe6ea; color: #2c3338; }
+html[data-theme="dark"] .chart-head-row .unit-formula { color: #b5b5b5; }
+html[data-theme="dark"] .db-settings { border-color: #444; }
+html[data-theme="dark"] .db-settings summary { color: #7cc0ff; }
+html[data-theme="dark"] .corr-table,
+html[data-theme="dark"] .corr-table th,
+html[data-theme="dark"] .corr-table td { border-color: #444; }
+html[data-theme="dark"] .corr-table th { background: #333; color: #e6e6e6; }
+html[data-theme="dark"] .corr-table td { background: #242424; }

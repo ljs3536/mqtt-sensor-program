@@ -156,6 +156,7 @@ class Store(SiteMixin):
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 packet_id INTEGER NOT NULL,
                 model_id INTEGER NOT NULL REFERENCES ai_model(id) ON DELETE CASCADE,
+                source TEXT NOT NULL DEFAULT 'auto',
                 score REAL NOT NULL,
                 threshold REAL,
                 anomaly INTEGER NOT NULL DEFAULT 0,
@@ -163,6 +164,37 @@ class Store(SiteMixin):
             );
             CREATE INDEX IF NOT EXISTS idx_ai_infer_packet ON ai_infer(packet_id, id);
             CREATE INDEX IF NOT EXISTS idx_ai_infer_model ON ai_infer(model_id, id);
+            CREATE TABLE IF NOT EXISTS ultra_stat (
+                mac TEXT NOT NULL,
+                hour TEXT NOT NULL,
+                packet_count INTEGER NOT NULL,
+                overall_db REAL NOT NULL,
+                overall_db_max REAL NOT NULL,
+                peak_db REAL NOT NULL,
+                peak_db_max REAL NOT NULL,
+                peak_khz REAL NOT NULL,
+                band_low_db REAL,
+                band_mid_db REAL,
+                band_high_db REAL,
+                first_at TEXT NOT NULL,
+                last_at TEXT NOT NULL,
+                first_id INTEGER NOT NULL,
+                through_id INTEGER NOT NULL,
+                computed_at TEXT NOT NULL,
+                PRIMARY KEY (mac, hour)
+            );
+            CREATE INDEX IF NOT EXISTS idx_ultra_stat_hour ON ultra_stat(hour);
+            CREATE INDEX IF NOT EXISTS idx_ultra_stat_mac_hour ON ultra_stat(mac, hour);
+            CREATE TABLE IF NOT EXISTS ultra_stat_cursor (
+                mac TEXT PRIMARY KEY,
+                through_id INTEGER NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS ultra_stat_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL
+            );
             """
         )
         # 예전 DB에 없을 수 있는 열(web_db 때 추가된 것 + 실시간 자동 추론 active_model_id). 없으면 기본값으로 만든다.
@@ -174,6 +206,8 @@ class Store(SiteMixin):
             ("device", "kind_view", "TEXT NOT NULL DEFAULT ''"),
             ("device", "active_model_id", "INTEGER"),
             ("packet", "source", "TEXT NOT NULL DEFAULT ''"),
+            ("ai_infer", "source", "TEXT NOT NULL DEFAULT 'auto'"),
+            ("ai_model", "train_scores", "TEXT NOT NULL DEFAULT ''"),
         ):
             columns = {row["name"] for row in self._conn.execute(f"PRAGMA table_info({table})")}
             if name not in columns:
@@ -183,6 +217,7 @@ class Store(SiteMixin):
         self._packet_has_decoded = "decoded_samples" in columns
         # 진단모델 수신 목록이 MAC·종류·시각으로 찾는 길.
         self._conn.execute("CREATE INDEX IF NOT EXISTS idx_packet_mac_type_time ON packet(mac, sensor_type, received_at)")
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_infer_packet_source ON ai_infer(packet_id, source, id)")
         empty = self._conn.execute("SELECT COUNT(*) FROM device WHERE mac IS NULL OR TRIM(mac)=''").fetchone()[0]
         if empty:
             self._conn.execute("DELETE FROM device WHERE mac IS NULL OR TRIM(mac)=''")

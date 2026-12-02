@@ -1,292 +1,1311 @@
 <!doctype html>
 <html lang="ko">
-<head>
+  <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>초음파 진단모델 관리</title>
+    <title>초음파 진단모델</title>
     <script>
-        (function () {
-            var theme = localStorage.getItem("sensor-theme") || "white";
-            document.documentElement.setAttribute("data-theme", theme);
-        })();
+      (function () {
+        var theme = localStorage.getItem("sensor-theme") || "white";
+        document.documentElement.setAttribute("data-theme", theme);
+      })();
     </script>
-    <link rel="stylesheet" href="/static/style.css?v=35" />
+    <link rel="stylesheet" href="/static/style.css?v=37" />
     <link rel="stylesheet" href="/static/theme.css?v=14" />
     <!--
-      초음파 진단모델(/model, 2026-12-01 화면 시안 → 2026-12-02 서버 연결).
-      - 수신 데이터 조회: 센서·기간·분석여부·이상여부·점수로 초음파 패킷을 찾는다(/api/model/packets).
-      - 줄을 누르면 그 패킷의 FFT 크기 M(센서 원본)과 추정 dB SPL을 그린다(/api/model/packet/{id}). 누른 줄이 '추론 대상'.
-      - 체크한 줄(페이지를 넘겨도 유지)로 모델 생성(/api/model/train → AI 서버 /update).
-      - 모델 목록에서 모델 하나를 고르고 '추론'을 누르면 추론 대상 패킷 하나를 추론(/api/model/infer → AI 서버 /infer).
-        점수 ≥ 임계치면 이상. 임계치 기본값 = 학습 데이터 점수 최댓값(LDMS와 같음), 목록에서 바꿀 수 있다.
-      - 스크립트: static/model.js. 서버: src/model_service.py, src/routes/model.py.
+      초음파 진단모델(/model). 2026-12-02 탭 2개(데이터 확인 / 추론 테스트). 주소 끝 #data · #infer.
+      모델 관리(이름·실시간 적용·임계치·삭제)는 설정 > 진단모델 탭(/settings#models, static/model-manage.js)으로 옮겼다.
+
+      데이터 확인(#data)
+         - 수신 데이터 조회(센서·기간·실시간 추론·판정·점수) → 수신 목록(실시간 자동 추론 결과).
+         - 줄 클릭 = 그래프(FFT 크기 M / 추정 dB SPL), 체크 = 학습 데이터. 머리 체크박스 = 조회 결과 전체 선택(모든 페이지).
+         - '이 데이터로 모델 만들기' → 모달에서 모델명·고급 설정 → 생성(AI 서버 /update, 끝날 때까지 기다림).
+         - dB 환산 보정 칸(접힘)은 그래프 아래(보기 전용 환산, 학습·추론은 원본 M).
+      추론 테스트(#infer)
+         - 데이터 확인과 같은 조회·목록 + 그래프. 모델 하나를 골라 '고른 데이터 추론'(1건) 또는 '체크한 데이터 추론'(최대 200건).
+         - 목록의 '테스트' 칸은 고른 모델로 한 마지막 테스트 결과. 결과는 수동(manual)으로만 남고 센서 현황·실시간 결과에는 반영 안 됨.
+         - 아래 '테스트 이력'은 수동 추론 기록만.
+      다른 화면에서 넘어올 때(sessionStorage 'model-goto' = {tab, mac, model_id, train_of}, 설정 > 진단모델이 넣는다).
+      스크립트: static/model.js. 서버: src/model_service.py, src/routes/model.py(/api/model/*).
     -->
     <style>
-        /* 페이지 전용 스타일: 공통 CSS는 변경하지 않는다. */
-        .diagnosis { padding: 12px 18px 20px; }
-        .diagnosis h1 { font-size: 21px; margin: 0 0 12px; display: flex; align-items: center; gap: 10px; }
-        .diagnosis .card { margin: 0; min-width: 0; padding: 10px 12px 12px; }
-        .diagnosis .card h2 { font-size: 16px; margin: 0 0 8px; }
-        .diagnosis-layout { display: grid; grid-template-columns: minmax(470px, 35fr) minmax(0, 65fr); gap: 10px; align-items: stretch; }
-        .diagnosis-left, .diagnosis-right { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-        .diagnosis input, .diagnosis select, .diagnosis button { height: 34px; }
-        .diagnosis input:not([type="checkbox"]):not([type="radio"]), .diagnosis select { min-width: 0; width: 100%; padding: 0 7px; }
-        .diagnosis label { font-size: 12px; white-space: nowrap; }
-        .search-grid { display: grid; grid-template-columns: minmax(76px, 1fr) minmax(0, 2fr) minmax(60px, 1fr) minmax(0, 2fr); gap: 6px 8px; align-items: center; }
-        .search-grid .range-separator { text-align: center; }
-        .search-grid input[type="datetime-local"] { font-size: 12px; padding: 0 4px; }
-        .actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 8px; }
-        .actions .grow { flex: 1; font-size: 12px; color: #5d6e80; }
-        .actions button { min-width: 76px; }
-        .model-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-        .model-col { display: grid; grid-template-rows: repeat(2, 34px); gap: 6px; min-width: 0; align-items: center; }
-        .model-col + .model-col { border-left: 1px solid #d5dee8; padding-left: 12px; }
-        .model-field { display: grid; grid-template-columns: 62px minmax(0, 1fr); align-items: center; gap: 6px; min-width: 0; }
-        .model-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; align-items: center; }
-        .model-pair .model-field { grid-template-columns: auto minmax(0, 1fr); }
-        .selected-info { margin: 0 0 10px; color: #5d6e80; font-size: 12px; }
-        .reception-card { flex: 1; display: flex; flex-direction: column; }
-        .section-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
-        .section-head .spacer { flex: 1; }
-        .diagnosis .section-head h2 { margin: 0; }
-        .table-wrap { border: 1px solid #d5dee8; border-radius: 7px; overflow: auto; }
-        .diagnosis table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12px; font-variant-numeric: tabular-nums; }
-        .diagnosis th, .diagnosis td { padding: 7px 4px; text-align: center; border-bottom: 1px solid #dce5ee; border-right: 1px solid #dce5ee; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .diagnosis th:last-child, .diagnosis td:last-child { border-right: 0; }
-        .diagnosis tbody tr:last-child td { border-bottom: 0; }
-        .diagnosis th { background: #e5ebf2; color: #1e3348; position: sticky; top: 0; z-index: 1; }
-        .diagnosis td { background: #fff; }
-        .diagnosis tbody tr[data-id] { cursor: pointer; }
-        .diagnosis tbody tr[data-id]:hover td { background: #eef5fc; }
-        .diagnosis tbody tr.active td { background: #d8e9fa; }
-        .diagnosis td.abnormal { color: #dc2626; font-weight: 700; }
-        .diagnosis td.empty { padding: 16px 6px; color: #64748b; white-space: normal; }
-        .diagnosis td input.threshold { height: 26px; width: 80px; text-align: right; }
-        .pagination { display: flex; gap: 4px; margin-top: 8px; flex-wrap: wrap; }
-        .pagination button { height: 28px; min-width: 30px; padding: 0 7px; }
-        .graph-card { display: flex; flex-direction: column; gap: 6px; }
-        .graph-card .chart-card h2 { font-size: 14px; margin: 4px 0 2px; }
-        .graph-card .graph-help { margin: 0; }
-        .axis-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-        .axis-row label { display: flex; align-items: center; gap: 4px; }
-        .axis-row select { width: 120px; }
-        .axis-row input:not([type="checkbox"]) { width: 82px !important; }
-        .axis-row button { height: 30px; padding: 0 10px; }
-        .diagnosis .axis-row input, .diagnosis .axis-row select { height: 30px; }
-        .chart-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
-        .diagnosis .chart-toolbar h2 { margin: 0; }
-        .diagnosis .plot { height: clamp(220px, 30vh, 340px); background: white; border-radius: 4px; position: relative; }
-        .chart-note { color: #64748b; font-size: 11px; margin: 4px 0 0; }
-        .db-settings { margin-top: 6px; font-size: 12px; border: 1px solid #d5dee8; border-radius: 7px; padding: 6px 10px 8px; }
-        .db-settings summary { cursor: pointer; color: #1f5f8f; font-size: 13px; }
-        .db-settings .db-grid { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 6px 8px; align-items: start; margin-top: 6px; }
-        .db-settings .db-label { font-size: 12px; padding-top: 6px; }
-        .corr-box { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-        .corr-add { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-        .corr-add label { display: flex; align-items: center; gap: 4px; }
-        .diagnosis .corr-add input { width: 90px !important; height: 28px; }
-        .diagnosis .corr-add button { height: 28px; }
-        .corr-add #corrAdd { min-width: 34px; font-size: 17px; font-weight: 700; padding: 0 8px; }
-        .corr-table { max-width: 360px; }
-        .diagnosis .corr-table td, .diagnosis .corr-table th { padding: 3px 6px; }
-        .diagnosis .corr-table input { height: 24px; width: 90px; text-align: right; }
-        .diagnosis .corr-table button { height: 24px; min-width: 0; padding: 0 8px; }
-        .corr-table td.empty { color: #64748b; }
-        #ultraDbNote[data-tone="bad"] { color: #dc2626; }
-        #ultraDbNote[data-tone="ok"] { color: #15803d; }
-        #ultraDbNote[data-tone="warn"] { color: #b45309; }
-        .db-settings .db-actions { display: flex; gap: 6px; flex-wrap: wrap; grid-column: 1 / -1; }
-        .db-settings .db-actions button { height: 28px; }
-        .ai-chip { font-size: 12px; font-weight: 400; padding: 2px 8px; border-radius: 10px; background: #e2e8f0; color: #475569; }
-        .ai-chip[data-ok="1"] { background: #dcfce7; color: #166534; }
-        .ai-chip[data-ok="0"] { background: #fee2e2; color: #991b1b; }
-        .active-badge { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 8px; background: #dcfce7; color: #166534; }
-        .default-tag { display: inline-block; font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 6px; background: #e0f2fe; color: #0369a1; margin-right: 4px; }
-        .result-line { font-size: 13px; margin: 8px 0 0; min-height: 18px; }
-        .result-line[data-tone="bad"] { color: #dc2626; font-weight: 700; }
-        .result-line[data-tone="ok"] { color: #15803d; font-weight: 700; }
-        .result-line[data-tone="busy"] { color: #1f5f8f; }
-        .history-wrap { margin-top: 8px; }
-        .history-wrap .table-wrap { max-height: 240px; }
-        .model-list .table-wrap { max-height: 300px; }
-        html[data-theme="gray"] .diagnosis th { background: #dfe6ea; color: #2c3338; }
-        html[data-theme="gray"] .diagnosis td { background: #eef3f6; }
-        html[data-theme="gray"] .diagnosis tr.active td { background: #fbe9dc; }
-        html[data-theme="dark"] .diagnosis th { background: #333; color: #e6e6e6; }
-        html[data-theme="dark"] .diagnosis td { background: #242424; }
-        html[data-theme="dark"] .diagnosis tr.active td, html[data-theme="dark"] .diagnosis tr[data-id]:hover td { background: #3a3028; }
-        html[data-theme="dark"] .diagnosis :is(th,td,.table-wrap,.model-col) { border-color: #444; }
-        html[data-theme="dark"] .diagnosis :is(.selected-info, .chart-note, .actions .grow) { color: #b5b5b5; }
-        html[data-theme="dark"] .diagnosis td.abnormal { color: #ff8a8a; }
-        html[data-theme="gray"] .diagnosis .plot { background: #111418; }
-        html[data-theme="dark"] .diagnosis .plot { background: #070707; }
-        @media(max-width: 1320px) { .model-grid { gap: 6px; } .model-col + .model-col { padding-left: 6px; } .model-field { grid-template-columns: auto minmax(0,1fr); } .model-pair { gap: 5px; } }
-        @media(max-width: 1100px) { .diagnosis-layout { grid-template-columns: 1fr; } }
-        @media(max-width: 650px) { .model-grid { grid-template-columns: 1fr; } .model-col + .model-col { border-left: 0; padding-left: 0; } .search-grid { grid-template-columns: 70px minmax(0,1fr) 60px minmax(0,1fr); } .table-wrap table { min-width: 440px; } header { overflow-x: auto; } header nav { white-space: nowrap; } }
+      /* 페이지 전용 스타일: 공통 CSS는 바꾸지 않는다. */
+      .diagnosis {
+        padding: 10px 18px 20px;
+      }
+      .tab-bar {
+        display: flex;
+        align-items: flex-end;
+        gap: 10px;
+        margin: 0 0 10px;
+        border-bottom: 2px solid #d5dee8;
+      }
+      .tab-bar .spacer {
+        flex: 1;
+      }
+      .tab-bar .ai-chip {
+        margin-bottom: 8px;
+      }
+      .tab-bar .manage-link {
+        margin-bottom: 6px;
+        height: 30px;
+        font-size: 12px;
+        white-space: nowrap;
+      }
+      .model-tabs {
+        display: flex;
+        gap: 4px;
+      }
+      .model-tabs button {
+        background: transparent;
+        color: #5d6e80;
+        box-shadow: none;
+        border-radius: 8px 8px 0 0;
+        border: 0;
+        border-bottom: 3px solid transparent;
+        margin-bottom: -2px;
+        padding: 0 16px;
+        height: 40px;
+        font-weight: 700;
+        font-size: 14px;
+      }
+      .model-tabs button:hover {
+        color: #1c2833;
+        background: rgba(31, 106, 165, 0.06);
+      }
+      .model-tabs button.active {
+        color: #1f6aa5;
+        border-bottom-color: #1f6aa5;
+      }
+      .tab-panel[hidden] {
+        display: none !important;
+      }
+      .diagnosis .card {
+        margin: 0;
+        min-width: 0;
+        padding: 10px 12px 12px;
+      }
+      .diagnosis .card h2 {
+        font-size: 16px;
+        margin: 0 0 8px;
+      }
+      .diagnosis .card h3 {
+        font-size: 13px;
+        margin: 10px 0 6px;
+        color: #1e3348;
+      }
+      .two-col {
+        display: grid;
+        grid-template-columns: minmax(440px, 38fr) minmax(0, 62fr);
+        gap: 10px;
+        align-items: start;
+      }
+      .stack {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        min-width: 0;
+      }
+      .diagnosis input,
+      .diagnosis select,
+      .diagnosis button {
+        height: 32px;
+      }
+      .diagnosis input:not([type="checkbox"]):not([type="radio"]),
+      .diagnosis select {
+        min-width: 0;
+        width: 100%;
+        padding: 0 7px;
+      }
+      /* 공통 style.css의 label은 세로(column)라 이 화면에서는 가로로 바꾼다(글자 옆에 입력 칸). */
+      .diagnosis label {
+        font-size: 12px;
+        white-space: nowrap;
+        flex-direction: row;
+        align-items: center;
+        gap: 6px;
+      }
+      .form-grid {
+        display: grid;
+        grid-template-columns: 64px minmax(0, 1fr) 14px minmax(0, 1fr);
+        gap: 6px;
+        align-items: center;
+      }
+      .form-grid .wide {
+        grid-column: 2 / -1;
+      }
+      .form-grid .sep {
+        text-align: center;
+        color: #64748b;
+      }
+      .form-grid input[type="datetime-local"] {
+        font-size: 12px;
+        padding: 0 4px;
+      }
+      .form-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .diagnosis .form-row select {
+        width: auto;
+        min-width: 120px;
+      }
+      .sensor-note {
+        font-size: 12px;
+        color: #5d6e80;
+        margin: 4px 0 0;
+        min-height: 16px;
+      }
+      .actions {
+        display: flex;
+        justify-content: flex-end;
+        align-items: center;
+        gap: 8px;
+        margin-top: 8px;
+        flex-wrap: wrap;
+      }
+      .actions .grow {
+        flex: 1;
+        font-size: 12px;
+        color: #5d6e80;
+      }
+      .actions button {
+        min-width: 76px;
+      }
+      .section-head {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+        margin-bottom: 8px;
+      }
+      .section-head .spacer {
+        flex: 1;
+      }
+      .diagnosis .section-head h2 {
+        margin: 0;
+      }
+      .count {
+        font-size: 12px;
+        color: #5d6e80;
+      }
+      .table-wrap {
+        border: 1px solid #d5dee8;
+        border-radius: 7px;
+        overflow: auto;
+      }
+      .diagnosis table {
+        width: 100%;
+        border-collapse: collapse;
+        table-layout: fixed;
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+      }
+      .diagnosis th,
+      .diagnosis td {
+        padding: 7px 4px;
+        text-align: center;
+        border-bottom: 1px solid #dce5ee;
+        border-right: 1px solid #dce5ee;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .diagnosis th:last-child,
+      .diagnosis td:last-child {
+        border-right: 0;
+      }
+      .diagnosis tbody tr:last-child td {
+        border-bottom: 0;
+      }
+      .diagnosis th {
+        background: #e5ebf2;
+        color: #1e3348;
+        position: sticky;
+        top: 0;
+        z-index: 1;
+      }
+      .diagnosis td {
+        background: #fff;
+      }
+      .diagnosis tbody tr[data-id] {
+        cursor: pointer;
+      }
+      .diagnosis tbody tr[data-id]:hover td {
+        background: #eef5fc;
+      }
+      .diagnosis tbody tr.active td {
+        background: #d8e9fa;
+      }
+      .diagnosis tbody tr.fresh td {
+        background: #fff7d6;
+      }
+      .diagnosis td.abnormal,
+      .verdict.bad {
+        color: #dc2626;
+        font-weight: 700;
+      }
+      .verdict.ok {
+        color: #15803d;
+        font-weight: 700;
+      }
+      .diagnosis td.empty {
+        padding: 16px 6px;
+        color: #64748b;
+        white-space: normal;
+      }
+      .diagnosis td.name {
+        text-align: left;
+      }
+      .pagination {
+        display: flex;
+        gap: 4px;
+        margin-top: 8px;
+        flex-wrap: wrap;
+      }
+      .pagination button {
+        height: 28px;
+        min-width: 30px;
+        padding: 0 7px;
+      }
+      .select-bar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+        margin-top: 8px;
+        padding: 8px 10px;
+        border-radius: 7px;
+        background: #eef5fc;
+        font-size: 12px;
+      }
+      .select-bar b {
+        font-size: 13px;
+      }
+      .select-bar .spacer {
+        flex: 1;
+      }
+      .diagnosis .select-bar button {
+        height: 30px;
+      }
+      .diagnosis .select-bar select {
+        width: auto;
+        min-width: 200px;
+        height: 30px;
+      }
+      .graph-card {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .graph-card .chart-card h2 {
+        font-size: 14px;
+        margin: 4px 0 2px;
+      }
+      .axis-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: center;
+      }
+      .diagnosis .axis-row select {
+        width: 120px;
+      }
+      .diagnosis .axis-row input:not([type="checkbox"]) {
+        width: 82px;
+      }
+      .axis-row button {
+        height: 30px;
+        padding: 0 10px;
+      }
+      .diagnosis .axis-row input,
+      .diagnosis .axis-row select {
+        height: 30px;
+      }
+      .diagnosis .unit-select select {
+        width: auto;
+        height: 28px;
+      }
+      .chart-head-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+      .diagnosis .plot {
+        height: clamp(220px, 30vh, 340px);
+        background: white;
+        border-radius: 4px;
+        position: relative;
+      }
+      .diagnosis .plot.small {
+        height: 230px;
+      }
+      .diagnosis .plot[hidden] {
+        display: none;
+      }
+      .chart-note {
+        color: #64748b;
+        font-size: 11px;
+        margin: 4px 0 0;
+      }
+      .db-settings {
+        margin-top: 6px;
+        font-size: 12px;
+        border: 1px solid #d5dee8;
+        border-radius: 7px;
+        padding: 6px 10px 8px;
+      }
+      .db-settings summary {
+        cursor: pointer;
+        color: #1f5f8f;
+        font-size: 13px;
+      }
+      .db-settings .db-grid {
+        display: grid;
+        grid-template-columns: 110px minmax(0, 1fr);
+        gap: 6px 8px;
+        align-items: start;
+        margin-top: 6px;
+      }
+      .db-settings .db-label {
+        font-size: 12px;
+        padding-top: 6px;
+      }
+      .corr-box {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        min-width: 0;
+      }
+      .corr-add {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      .diagnosis .corr-add input {
+        width: 90px !important;
+        height: 28px;
+      }
+      .diagnosis .corr-add button {
+        height: 28px;
+      }
+      .corr-add #corrAdd {
+        min-width: 34px;
+        font-size: 17px;
+        font-weight: 700;
+        padding: 0 8px;
+      }
+      .corr-table {
+        max-width: 360px;
+      }
+      .diagnosis .corr-table td,
+      .diagnosis .corr-table th {
+        padding: 3px 6px;
+      }
+      .diagnosis .corr-table input {
+        height: 24px;
+        width: 90px;
+        text-align: right;
+      }
+      .diagnosis .corr-table button {
+        height: 24px;
+        min-width: 0;
+        padding: 0 8px;
+      }
+      .corr-table td.empty {
+        color: #64748b;
+      }
+      #ultraDbNote[data-tone="bad"] {
+        color: #dc2626;
+      }
+      #ultraDbNote[data-tone="ok"] {
+        color: #15803d;
+      }
+      #ultraDbNote[data-tone="warn"] {
+        color: #b45309;
+      }
+      .db-settings .db-actions {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+        grid-column: 1 / -1;
+      }
+      .db-settings .db-actions button {
+        height: 28px;
+      }
+      .ai-chip {
+        font-size: 12px;
+        font-weight: 400;
+        padding: 2px 8px;
+        border-radius: 10px;
+        background: #e2e8f0;
+        color: #475569;
+      }
+      .ai-chip[data-ok="1"] {
+        background: #dcfce7;
+        color: #166534;
+      }
+      .ai-chip[data-ok="0"] {
+        background: #fee2e2;
+        color: #991b1b;
+      }
+      .active-badge {
+        display: inline-block;
+        font-size: 11px;
+        font-weight: 700;
+        padding: 1px 6px;
+        border-radius: 8px;
+        background: #dcfce7;
+        color: #166534;
+      }
+      .default-tag {
+        display: inline-block;
+        font-size: 10px;
+        font-weight: 700;
+        padding: 1px 5px;
+        border-radius: 6px;
+        background: #e0f2fe;
+        color: #0369a1;
+        margin-right: 4px;
+      }
+      .result-line {
+        font-size: 13px;
+        margin: 8px 0 0;
+        min-height: 18px;
+      }
+      .result-line[data-tone="bad"] {
+        color: #dc2626;
+        font-weight: 700;
+      }
+      .result-line[data-tone="ok"] {
+        color: #15803d;
+        font-weight: 700;
+      }
+      .result-line[data-tone="busy"] {
+        color: #1f5f8f;
+      }
+      /* 추론 테스트 결과 */
+      .result-box {
+        border: 1px solid #d5dee8;
+        border-radius: 8px;
+        padding: 8px 12px;
+        min-height: 64px;
+        font-size: 13px;
+      }
+      .result-box .verdict-big {
+        font-size: 18px;
+        font-weight: 800;
+      }
+      .meter {
+        position: relative;
+        height: 10px;
+        border-radius: 5px;
+        background: #e5ebf2;
+        margin: 6px 0 3px;
+        overflow: hidden;
+      }
+      .meter .fill {
+        position: absolute;
+        left: 0;
+        top: 0;
+        bottom: 0;
+        background: #22c55e;
+      }
+      .meter .fill.bad {
+        background: #ef4444;
+      }
+      .meter .mark {
+        position: absolute;
+        top: -2px;
+        bottom: -2px;
+        width: 2px;
+        background: #1e3348;
+      }
+      .meter-legend {
+        display: flex;
+        justify-content: space-between;
+        font-size: 11px;
+        color: #64748b;
+      }
+      /* 모델 생성 모달 */
+      dialog.train-dialog {
+        width: min(560px, calc(100vw - 32px));
+        border: 0;
+        border-radius: 12px;
+        padding: 0;
+        box-shadow: 0 20px 60px rgba(15, 23, 42, 0.35);
+      }
+      dialog.train-dialog::backdrop {
+        background: rgba(15, 23, 42, 0.45);
+      }
+      .dlg-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 12px 16px;
+        border-bottom: 1px solid #e2e8f0;
+      }
+      .dlg-head h2 {
+        margin: 0;
+        font-size: 17px;
+      }
+      .dlg-body {
+        padding: 12px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        font-size: 13px;
+      }
+      .dlg-summary {
+        background: #eef5fc;
+        border-radius: 8px;
+        padding: 8px 10px;
+        line-height: 1.6;
+      }
+      .dlg-summary.warn {
+        background: #fff7e6;
+        color: #92400e;
+      }
+      .dlg-field {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .dlg-field > span {
+        font-size: 12px;
+        font-weight: 700;
+      }
+      .param-grid {
+        display: grid;
+        grid-template-columns: 64px minmax(0, 1fr) 64px minmax(0, 1fr);
+        gap: 6px;
+        align-items: center;
+        margin-top: 8px;
+      }
+      .dlg-body details summary {
+        cursor: pointer;
+        font-size: 12px;
+        color: #1f5f8f;
+      }
+      .dlg-foot {
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+        padding: 10px 16px 14px;
+        flex-wrap: wrap;
+      }
+      .dlg-foot[hidden],
+      .dlg-done[hidden] {
+        display: none;
+      }
+      .dlg-done {
+        border: 1px solid #bbf7d0;
+        background: #f0fdf4;
+        border-radius: 8px;
+        padding: 8px 10px;
+      }
+      html[data-theme="gray"] .tab-bar {
+        border-color: #aeb8c0;
+      }
+      html[data-theme="gray"] .model-tabs button.active {
+        color: #c45c12;
+        border-bottom-color: #c45c12;
+      }
+      html[data-theme="dark"] .tab-bar {
+        border-color: #333;
+      }
+      html[data-theme="dark"] .model-tabs button {
+        color: #a3a3a3;
+      }
+      html[data-theme="dark"] .model-tabs button.active {
+        color: #f0a05a;
+        border-bottom-color: #f0a05a;
+      }
+      html[data-theme="gray"] .diagnosis th {
+        background: #dfe6ea;
+        color: #2c3338;
+      }
+      html[data-theme="gray"] .diagnosis td {
+        background: #eef3f6;
+      }
+      html[data-theme="gray"] .diagnosis tr.active td {
+        background: #fbe9dc;
+      }
+      html[data-theme="dark"] .diagnosis th {
+        background: #333;
+        color: #e6e6e6;
+      }
+      html[data-theme="dark"] .diagnosis td {
+        background: #242424;
+      }
+      html[data-theme="dark"] .diagnosis tr.active td,
+      html[data-theme="dark"] .diagnosis tr[data-id]:hover td {
+        background: #3a3028;
+      }
+      html[data-theme="dark"] .diagnosis tr.fresh td {
+        background: #3b3416;
+      }
+      html[data-theme="dark"]
+        .diagnosis
+        :is(th, td, .table-wrap, .result-box, .db-settings) {
+        border-color: #444;
+      }
+      html[data-theme="dark"]
+        .diagnosis
+        :is(.chart-note, .actions .grow, .count, .sensor-note) {
+        color: #b5b5b5;
+      }
+      html[data-theme="dark"] .diagnosis td.abnormal,
+      html[data-theme="dark"] .verdict.bad {
+        color: #ff8a8a;
+      }
+      html[data-theme="dark"] .select-bar {
+        background: #2a2f36;
+      }
+      html[data-theme="dark"] .meter {
+        background: #333;
+      }
+      html[data-theme="dark"] dialog.train-dialog {
+        background: #1f1f1f;
+        color: #e6e6e6;
+      }
+      html[data-theme="dark"] .dlg-summary {
+        background: #2a2f36;
+      }
+      html[data-theme="dark"] .dlg-done {
+        background: #14261b;
+        border-color: #285c39;
+      }
+      html[data-theme="gray"] .diagnosis .plot {
+        background: #111418;
+      }
+      html[data-theme="dark"] .diagnosis .plot {
+        background: #070707;
+      }
+      @media (max-width: 1100px) {
+        .two-col {
+          grid-template-columns: 1fr;
+        }
+      }
+      @media (max-width: 650px) {
+        .diagnosis {
+          padding: 10px 16px 16px;
+        }
+        .form-grid {
+          grid-template-columns: 56px minmax(0, 1fr) 12px minmax(0, 1fr);
+        }
+        .table-wrap table {
+          min-width: 460px;
+        }
+        header {
+          overflow-x: auto;
+        }
+        header nav {
+          white-space: nowrap;
+        }
+        .tab-bar {
+          overflow-x: auto;
+        }
+        .model-tabs button {
+          white-space: nowrap;
+          padding: 0 10px;
+        }
+        .param-grid {
+          grid-template-columns: 56px minmax(0, 1fr);
+        }
+      }
     </style>
-</head>
-<body>
-<header>
-    <strong class="brand">초음파 진단모델</strong>
-    <nav>
+  </head>
+  <body>
+    <header>
+      <strong class="brand">초음파 진단모델</strong>
+      <nav>
         <a href="/">센서 현황</a>
         <a href="/receiver">센서 수신 모니터</a>
         <a href="/model" class="active">진단모델</a>
+        <a href="/dashboard">통계</a>
         <a href="/settings">설정</a>
-    </nav>
-</header>
-<main class="diagnosis">
-    <h1>초음파 진단모델 관리 <span class="ai-chip" id="aiStatus">AI 서버 확인 중…</span></h1>
-    <div class="diagnosis-layout">
-        <div class="diagnosis-left">
+      </nav>
+    </header>
+    <main class="diagnosis" id="diagnosisMain">
+      <div class="tab-bar">
+        <nav
+          class="model-tabs"
+          id="modelTabs"
+          role="tablist"
+          aria-label="진단모델 작업"
+        >
+          <button type="button" role="tab" data-tab="data">데이터 확인</button>
+          <button type="button" role="tab" data-tab="infer">추론 테스트</button>
+        </nav>
+        <span class="spacer"></span>
+        <button
+          type="button"
+          class="secondary manage-link"
+          id="goManage"
+          title="설정 > 진단모델: 모델 이름·실시간 적용·임계치·삭제"
+        >
+          모델 관리 (설정) →
+        </button>
+        <span class="ai-chip" id="aiStatus">AI 서버 확인 중…</span>
+      </div>
+
+      <!-- ================= 데이터 확인 ================= -->
+      <section class="tab-panel" data-panel="data">
+        <div class="two-col">
+          <div class="stack">
             <section class="card">
-                <h2>수신 데이터 조회</h2>
-                <form id="searchForm">
-                    <div class="search-grid">
-                        <label for="sensor">센서</label>
-                        <select id="sensor"><option value="">센서를 선택하세요</option></select>
-                        <label>종류</label>
-                        <select disabled><option>ULTRASONIC</option></select>
-                        <label for="startDate">기간</label>
-                        <input type="datetime-local" id="startDate" />
-                        <span class="range-separator">~</span>
-                        <input type="datetime-local" id="endDate" aria-label="종료 일시" />
-                        <label for="analysisYn">분석여부</label>
-                        <select id="analysisYn"><option value="">전체</option><option>Y</option><option>N</option></select>
-                        <label for="anomalyYn">이상여부</label>
-                        <select id="anomalyYn"><option value="">전체</option><option>Y</option><option>N</option></select>
-                        <label for="scoreMin">점수</label>
-                        <input type="number" id="scoreMin" step="0.0001" min="0" placeholder="최소" />
-                        <span class="range-separator">~</span>
-                        <input type="number" id="scoreMax" step="0.0001" min="0" placeholder="최대" aria-label="점수 최댓값" />
-                    </div>
-                    <div class="actions"><button type="submit">검색</button><button type="reset" class="secondary">초기화</button></div>
-                </form>
+              <h2>수신 데이터 조회</h2>
+              <form id="dForm">
+                <div class="form-grid">
+                  <label for="dSensor">센서</label>
+                  <select id="dSensor" class="wide">
+                    <option value="">센서를 선택하세요</option>
+                  </select>
+                  <label for="dStart">수신 기간</label>
+                  <input type="datetime-local" id="dStart" />
+                  <span class="sep">~</span>
+                  <input
+                    type="datetime-local"
+                    id="dEnd"
+                    aria-label="수신 기간 끝"
+                  />
+                  <label for="dAnalyzed">실시간 추론</label>
+                  <select id="dAnalyzed">
+                    <option value="">전체</option>
+                    <option value="Y">추론됨</option>
+                    <option value="N">추론 전</option>
+                  </select>
+                  <span></span>
+                  <select id="dAnomaly" aria-label="판정">
+                    <option value="">판정 전체</option>
+                    <option value="Y">이상만</option>
+                    <option value="N">정상만</option>
+                  </select>
+                  <label for="dScoreMin">점수</label>
+                  <input
+                    type="number"
+                    id="dScoreMin"
+                    step="0.0001"
+                    min="0"
+                    placeholder="최소"
+                  />
+                  <span class="sep">~</span>
+                  <input
+                    type="number"
+                    id="dScoreMax"
+                    step="0.0001"
+                    min="0"
+                    placeholder="최대"
+                    aria-label="점수 최댓값"
+                  />
+                </div>
+                <p class="sensor-note" id="dSensorNote"></p>
+                <div class="actions">
+                  <label
+                    >표시
+                    <select id="dPageSize" style="width: auto">
+                      <option selected>10</option>
+                      <option>20</option>
+                      <option>50</option>
+                    </select></label
+                  >
+                  <span class="grow"></span>
+                  <button type="submit">검색</button
+                  ><button type="reset" class="secondary">초기화</button>
+                </div>
+              </form>
             </section>
-            <section class="card reception-card">
+            <section class="card">
+              <div class="section-head">
+                <h2>수신 목록</h2>
+                <span id="dCount" class="count">총 0건</span>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <colgroup>
+                    <col style="width: 7%" />
+                    <col style="width: 31%" />
+                    <col style="width: 22%" />
+                    <col style="width: 14%" />
+                    <col style="width: 14%" />
+                    <col style="width: 12%" />
+                  </colgroup>
+                  <thead>
+                    <tr>
+                      <th>
+                        <input
+                          type="checkbox"
+                          id="dAll"
+                          aria-label="조회 결과 전체 선택"
+                          title="조회 결과 전체 선택(모든 페이지)"
+                        />
+                      </th>
+                      <th>수신일시</th>
+                      <th>실시간 모델</th>
+                      <th>점수</th>
+                      <th>임계치</th>
+                      <th>판정</th>
+                    </tr>
+                  </thead>
+                  <tbody id="dBody">
+                    <tr>
+                      <td colspan="6" class="empty">센서를 고르세요.</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <div id="dPages" class="pagination"></div>
+              <div class="select-bar">
+                <span>학습 데이터 <b id="dChecked">0</b>건 체크</span>
+                <span class="spacer"></span>
+                <button type="button" class="secondary" id="dClear">
+                  체크 해제
+                </button>
+                <button type="button" class="go" id="openTrain">
+                  이 데이터로 모델 만들기
+                </button>
+              </div>
+            </section>
+          </div>
+          <!-- 그래프: 위 = FFT 크기 M(표시 단위 전환), 아래 = 추정 dB SPL. graph.js(GraphView). -->
+          <section class="card graph-card">
+            <div class="axis-row">
+              <label
+                >축 대상<select id="axisTarget">
+                  <option value="mag">FFT 크기 M</option>
+                  <option value="db">추정 dB SPL</option>
+                </select></label
+              >
+              <label class="check"
+                ><input id="lockX" type="checkbox" /><span
+                  >X축 고정</span
+                ></label
+              >
+              <label class="check"
+                ><input id="lockY" type="checkbox" /><span
+                  >Y축 고정</span
+                ></label
+              >
+              <input id="xMin" placeholder="X min" aria-label="X min" />
+              <input id="xMax" placeholder="X max" aria-label="X max" />
+              <input id="yMin" placeholder="Y min" aria-label="Y min" />
+              <input id="yMax" placeholder="Y max" aria-label="Y max" />
+              <button type="button" id="applyAxis">축 적용/고정</button>
+              <button type="button" class="secondary" id="autoAxis">
+                축 자동
+              </button>
+              <button type="button" class="secondary" id="resetZoom">
+                전체 보기
+              </button>
+              <label
+                class="check"
+                title="체크한 학습 데이터(최대 8건)를 지금 데이터와 함께 그립니다"
+                ><input id="overlayChecked" type="checkbox" /><span
+                  >체크한 데이터 겹쳐 그리기</span
+                ></label
+              >
+            </div>
+            <p class="chart-note">
+              휠: X·Y 확대 · 왼쪽 버튼 유지 + 휠: X축만 · 오른쪽 버튼 유지 + 휠:
+              Y축만 · 왼쪽 드래그: 이동 · 왼쪽 클릭: 값 고정 · 오른쪽 클릭: 메뉴
+            </p>
+            <p class="chart-note" id="packetInfo">
+              수신 목록에서 데이터를 고르세요.
+            </p>
+            <div class="chart-card">
+              <div class="chart-head-row">
+                <h2 id="magTitle">FFT 크기 M (센서 원본)</h2>
+                <label class="unit-select"
+                  >표시 단위
+                  <select id="magUnit" aria-label="스펙트럼 Y축 단위">
+                    <option value="mag">FFT 크기 M (원본)</option>
+                    <option value="mv">추정 ADC 전압 (mV)</option>
+                    <option value="v">추정 ADC 전압 (V)</option>
+                    <option value="mpa">추정 음압 (mPa)</option>
+                  </select>
+                </label>
+                <span class="unit-formula chart-note" id="magFormula"></span>
+              </div>
+              <div class="plot"><canvas id="magChart"></canvas></div>
+            </div>
+            <div class="chart-card">
+              <h2>추정 dB SPL</h2>
+              <div class="plot"><canvas id="dbChart"></canvas></div>
+              <!-- 초음파 dB SPL 환산 보정(접힘). 데이터를 볼 때만 쓰는 환산이다(학습·추론은 원본 M). 수신 모니터와 같은 값. 스크립트: static/ultrasonic-db.js -->
+              <details class="db-settings">
+                <summary>
+                  <b>보정</b> · dB SPL 환산(기준 상수 · 주파수 보정)
+                </summary>
+                <p class="chart-note" id="dbFormula">
+                  추정 dB SPL = 20·log10(M) + 기준 상수 + 주파수 보정
+                </p>
+                <div class="db-grid">
+                  <label for="ultraDbOffset">기준 상수 (dB)</label>
+                  <input id="ultraDbOffset" inputmode="decimal" />
+                  <span class="db-label">주파수 보정</span>
+                  <div class="corr-box">
+                    <div class="corr-add">
+                      <label
+                        >kHz<input
+                          id="corrKhz"
+                          type="number"
+                          step="0.1"
+                          min="0"
+                          placeholder="예: 25"
+                      /></label>
+                      <label
+                        >dB<input
+                          id="corrDb"
+                          type="number"
+                          step="0.1"
+                          placeholder="예: 15.8"
+                      /></label>
+                      <button
+                        type="button"
+                        id="corrAdd"
+                        title="보정 점 추가(같은 kHz면 값을 바꿈)"
+                      >
+                        +
+                      </button>
+                      <button type="button" class="secondary" id="corrClear">
+                        모두 지우기
+                      </button>
+                    </div>
+                    <table class="corr-table">
+                      <thead>
+                        <tr>
+                          <th>kHz</th>
+                          <th>보정 dB</th>
+                          <th></th>
+                        </tr>
+                      </thead>
+                      <tbody id="corrRows"></tbody>
+                    </table>
+                    <p class="chart-note">
+                      점 사이는 직선으로 잇고, 범위 밖은 양 끝 값을 씁니다.
+                    </p>
+                  </div>
+                  <div class="db-actions">
+                    <button type="button" id="ultraDbSave">저장·적용</button>
+                    <button type="button" class="secondary" id="ultraDbReset">
+                      기본값으로
+                    </button>
+                  </div>
+                </div>
+                <p class="chart-note" id="ultraDbNote"></p>
+              </details>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <!-- ================= 추론 테스트 ================= -->
+      <section class="tab-panel" data-panel="infer" hidden>
+        <div class="stack">
+          <div class="two-col">
+            <div class="stack">
+              <section class="card">
+                <h2>테스트 데이터 조회</h2>
+                <form id="tForm">
+                  <div class="form-grid">
+                    <label for="tSensor">센서</label>
+                    <select id="tSensor" class="wide">
+                      <option value="">센서를 선택하세요</option>
+                    </select>
+                    <label for="tStart">수신 기간</label>
+                    <input type="datetime-local" id="tStart" />
+                    <span class="sep">~</span>
+                    <input
+                      type="datetime-local"
+                      id="tEnd"
+                      aria-label="수신 기간 끝"
+                    />
+                    <label for="tAnalyzed">실시간 추론</label>
+                    <select id="tAnalyzed">
+                      <option value="">전체</option>
+                      <option value="Y">추론됨</option>
+                      <option value="N">추론 전</option>
+                    </select>
+                    <span></span>
+                    <select id="tAnomaly" aria-label="실시간 판정">
+                      <option value="">실시간 판정 전체</option>
+                      <option value="Y">이상만</option>
+                      <option value="N">정상만</option>
+                    </select>
+                    <label for="tScoreMin">점수</label>
+                    <input
+                      type="number"
+                      id="tScoreMin"
+                      step="0.0001"
+                      min="0"
+                      placeholder="최소"
+                    />
+                    <span class="sep">~</span>
+                    <input
+                      type="number"
+                      id="tScoreMax"
+                      step="0.0001"
+                      min="0"
+                      placeholder="최대"
+                      aria-label="점수 최댓값"
+                    />
+                  </div>
+                  <div class="actions">
+                    <label
+                      >표시
+                      <select id="tPageSize" style="width: auto">
+                        <option selected>10</option>
+                        <option>20</option>
+                        <option>50</option>
+                      </select></label
+                    >
+                    <span class="grow"></span>
+                    <button type="submit">검색</button
+                    ><button type="reset" class="secondary">초기화</button>
+                  </div>
+                </form>
+              </section>
+              <section class="card">
                 <div class="section-head">
-                    <h2>수신 목록</h2><span id="recordCount" class="hint" style="margin:0">총 0건</span>
-                    <span class="spacer"></span>
-                    <button type="button" class="secondary" id="clearChecked" style="height:28px">체크 해제</button>
+                  <h2>테스트 데이터</h2>
+                  <span id="tCount" class="count">총 0건</span>
                 </div>
                 <div class="table-wrap">
-                    <table>
-                        <colgroup><col style="width:8%"><col style="width:34%"><col style="width:12%"><col style="width:10%"><col style="width:18%"><col style="width:18%"></colgroup>
-                        <thead><tr><th><input type="checkbox" id="selectPage" aria-label="이 페이지 전체 체크" /></th><th>수신일시</th><th>분석</th><th>이상</th><th>점수</th><th>임계치</th></tr></thead>
-                        <tbody id="receptionBody"><tr><td colspan="6" class="empty">센서를 고르고 검색하세요.</td></tr></tbody>
-                    </table>
+                  <table>
+                    <colgroup>
+                      <col style="width: 7%" />
+                      <col style="width: 31%" />
+                      <col style="width: 20%" />
+                      <col style="width: 21%" />
+                      <col style="width: 21%" />
+                    </colgroup>
+                    <thead>
+                      <tr>
+                        <th>
+                          <input
+                            type="checkbox"
+                            id="tAll"
+                            aria-label="조회 결과 전체 선택"
+                            title="조회 결과 전체 선택(모든 페이지)"
+                          />
+                        </th>
+                        <th>수신일시</th>
+                        <th>실시간 판정</th>
+                        <th>테스트 점수</th>
+                        <th>테스트 판정</th>
+                      </tr>
+                    </thead>
+                    <tbody id="tBody">
+                      <tr>
+                        <td colspan="5" class="empty">센서를 고르세요.</td>
+                      </tr>
+                    </tbody>
+                  </table>
                 </div>
-                <div id="receptionPages" class="pagination"></div>
-                <p class="chart-note">줄을 누르면 오른쪽에 그래프를 그리고 그 데이터가 <b>추론 대상</b>이 됩니다. 체크한 데이터(페이지를 넘겨도 유지)로 모델을 만듭니다.</p>
-            </section>
-        </div>
-        <div class="diagnosis-right">
-            <section class="card">
-                <h2>모델 생성</h2>
-                <p class="selected-info" id="selectedInfo">학습 데이터 0건 체크 | 센서 -</p>
-                <div class="model-grid">
-                    <div class="model-col">
-                        <div class="model-field"><label for="modelType">모델</label><select id="modelType"><option>CNN</option></select></div>
-                        <div class="model-field"><label for="learningRate">학습률</label><input id="learningRate" type="number" value="0.00005" step="0.00001" min="0" /></div>
-                    </div>
-                    <div class="model-col">
-                        <div class="model-field"><label for="modelName">모델명</label><input id="modelName" maxlength="60" placeholder="모델명을 입력하세요." /></div>
-                        <div class="model-pair"><div class="model-field"><label for="support">Support</label><input id="support" type="number" value="5" min="1" /></div><div class="model-field"><label for="query">Query</label><input id="query" type="number" value="8" min="1" /></div></div>
-                    </div>
-                    <div class="model-col">
-                        <div class="model-pair"><div class="model-field"><label for="filter">필터</label><input id="filter" type="number" value="20" min="1" /></div><div class="model-field"><label for="epochs">반복</label><input id="epochs" type="number" value="20" min="1" /></div></div>
-                        <div class="model-field"><label>입력</label><span class="hint" style="margin:0">FFT 크기 M 320점(원본)</span></div>
-                    </div>
-                </div>
-                <div class="actions"><span class="grow" id="trainNote">반복이 많을수록 오래 걸립니다(기본 20회, 수십 초~수 분).</span><button class="go" id="trainButton" type="button">모델 생성</button></div>
-                <p class="result-line" id="trainResult"></p>
-            </section>
-            <!--
-              그래프(2026-12-02): 위 = FFT 크기 M(센서 원본), 아래 = 추정 dB SPL. 데이터 분석 화면과 같은 graph.js(GraphView)를 쓴다.
-              휠 X·Y 확대 · 왼쪽 버튼 누른 채 휠 X만 · 오른쪽 버튼 누른 채 휠 Y만 · 왼쪽 드래그 이동 · 왼쪽 클릭 값 고정(빈 곳 클릭 해제)
-              · 오른쪽 클릭 메뉴. 아래 줄의 '축 대상'으로 고른 그래프에 X·Y 고정과 범위 입력을 한다.
-            -->
+                <div id="tPages" class="pagination"></div>
+                <p class="chart-note">
+                  '테스트' 칸은 아래에서 고른 모델로 한 마지막 테스트
+                  결과입니다. 테스트 결과는 센서 현황·실시간 결과에 반영되지
+                  않습니다.
+                </p>
+              </section>
+            </div>
             <section class="card graph-card">
-                <p class="chart-note graph-help">휠: X·Y 확대 · 왼쪽 버튼 유지 + 휠: X축만 · 오른쪽 버튼 유지 + 휠: Y축만 · 왼쪽 드래그: 이동 · 왼쪽 클릭: 값 고정(빈 곳 클릭: 해제) · 오른쪽 클릭: 메뉴</p>
-                <div class="axis-row">
-                    <label>축 대상<select id="axisTarget"><option value="mag">FFT 크기 M</option><option value="db">추정 dB SPL</option></select></label>
-                    <label class="check"><input id="lockX" type="checkbox" /><span>X축 고정</span></label>
-                    <label class="check"><input id="lockY" type="checkbox" /><span>Y축 고정</span></label>
-                    <input id="xMin" placeholder="X min" aria-label="X min" />
-                    <input id="xMax" placeholder="X max" aria-label="X max" />
-                    <input id="yMin" placeholder="Y min" aria-label="Y min" />
-                    <input id="yMax" placeholder="Y max" aria-label="Y max" />
-                    <button type="button" id="applyAxis">축 적용/고정</button>
-                    <button type="button" class="secondary" id="autoAxis">축 자동</button>
-                    <button type="button" class="secondary" id="resetZoom">그래프 전체 보기</button>
-                </div>
-                <p class="chart-note" id="packetInfo">수신 목록에서 데이터를 고르세요.</p>
-                <div class="chart-card">
-                    <h2>FFT 크기 M (센서 원본)</h2>
-                    <div class="plot"><canvas id="magChart"></canvas></div>
-                </div>
-                <div class="chart-card">
-                    <h2>추정 dB SPL</h2>
-                    <div class="plot"><canvas id="dbChart"></canvas></div>
-                    <!-- 초음파 dB SPL 환산 설정(2026-12-02). 수신 모니터의 dB 그래프도 같은 값을 쓴다. 스크립트: static/ultrasonic-db.js -->
-                    <!-- 보정(2026-12-02): 기본으로 펼쳐 둔다. 접으면 그래프만 넓게 본다. -->
-                    <details class="db-settings" open>
-                        <summary><b>보정</b> · dB SPL 환산(기준 상수 · 주파수 보정 · 마이크 응답)</summary>
-                        <p class="chart-note" id="dbFormula">추정 dB SPL = 20·log10(M) + 기준 상수 + 주파수 보정</p>
-                        <div class="db-grid">
-                            <label for="ultraDbOffset">기준 상수 (dB)</label>
-                            <input id="ultraDbOffset" inputmode="decimal" />
-                            <!-- 주파수 보정(2026-12-02): kHz·dB를 넣고 + 로 한 점씩 추가. 표에서 값 고치기·삭제. '저장·적용'을 눌러야 서버에 반영. -->
-                            <span class="db-label">주파수 보정</span>
-                            <div class="corr-box">
-                                <div class="corr-add">
-                                    <label>kHz<input id="corrKhz" type="number" step="0.1" min="0" placeholder="예: 25" /></label>
-                                    <label>dB<input id="corrDb" type="number" step="0.1" placeholder="예: 15.3" /></label>
-                                    <button type="button" id="corrAdd" title="보정 점 추가(같은 kHz면 값을 바꿈)">+</button>
-                                    <button type="button" class="secondary" id="corrClear">모두 지우기</button>
-                                </div>
-                                <table class="corr-table">
-                                    <thead><tr><th>kHz</th><th>보정 dB</th><th></th></tr></thead>
-                                    <tbody id="corrRows"></tbody>
-                                </table>
-                                <p class="chart-note">점 사이는 직선으로 잇고, 범위 밖은 양 끝 값을 씁니다. 점이 없으면 전 구간 0 dB.</p>
-                            </div>
-                            <div class="db-actions">
-                                <button type="button" id="ultraDbSave">저장·적용</button>
-                                <button type="button" class="secondary" id="ultraDbReset">기본값으로</button>
-                                <button type="button" class="secondary" id="ultraDbMic" title="Knowles SPW0878LR5H-1 데이터시트 Figure 7(NM) 곡선을 읽은 값">마이크 응답 보정 넣기</button>
-                            </div>
-                        </div>
-                        <p class="chart-note" id="ultraDbNote"></p>
-                    </details>
-                </div>
+              <div class="select-bar" style="margin-top: 0">
+                <label for="testModel"><b>모델</b></label>
+                <select id="testModel">
+                  <option value="">센서를 고르세요</option>
+                </select>
+                <span class="spacer"></span>
+                <button type="button" class="go" id="testOne">
+                  고른 데이터 추론
+                </button>
+                <button type="button" id="testChecked">
+                  체크한 데이터 추론 (<span id="tChecked">0</span>건)
+                </button>
+                <button type="button" class="stop" id="testStop" hidden>
+                  중지
+                </button>
+              </div>
+              <p class="result-line" id="testStatus" style="margin: 0"></p>
+              <div class="result-box" id="testResult">
+                <span class="chart-note"
+                  >목록에서 데이터를 누르고(1건) 또는 체크하고(여러 건)
+                  추론하세요.</span
+                >
+              </div>
+              <!-- 그래프 2장(데이터 확인과 같음): 위 = FFT 크기 M(센서 원본, 모델 입력), 아래 = 추정 dB SPL -->
+              <p class="chart-note" id="testInfo" style="margin: 0">
+                목록에서 데이터를 고르세요.
+              </p>
+              <div class="chart-card">
+                <h2 style="font-size: 14px; margin: 4px 0 2px">
+                  FFT 크기 M (센서 원본 · 모델 입력)
+                </h2>
+                <div class="plot"><canvas id="testMagChart"></canvas></div>
+              </div>
+              <div class="chart-card">
+                <h2 style="font-size: 14px; margin: 4px 0 2px">추정 dB SPL</h2>
+                <div class="plot"><canvas id="testDbChart"></canvas></div>
+              </div>
             </section>
-            <section class="card model-list">
-                <div class="section-head">
-                    <h2>모델 목록</h2><span id="modelCount">0건</span>
-                    <span class="spacer"></span>
-                    <button class="secondary" id="applyActiveModel" type="button" title="선택한 모델을 이 센서의 실시간 자동 추론 모델로 적용">실시간 적용</button>
-                    <button class="go" id="inferButton" type="button">추론</button>
-                    <button class="secondary" id="historyButton" type="button">추론이력</button>
-                    <button class="stop" id="deleteModel" type="button">삭제</button>
-                </div>
-                <div class="table-wrap"><table><colgroup><col style="width:6%"><col style="width:6%"><col style="width:24%"><col style="width:10%"><col style="width:9%"><col style="width:8%"><col style="width:16%"><col style="width:8%"><col style="width:13%"></colgroup><thead><tr><th>선택</th><th>번호</th><th>이름</th><th>실시간</th><th>상태</th><th>학습 수</th><th>임계치</th><th>추론 수</th><th>생성일</th></tr></thead><tbody id="modelBody"><tr><td colspan="9" class="empty">생성된 진단모델이 없습니다.</td></tr></tbody></table></div>
-                <p class="result-line" id="inferResult"></p>
-                <div class="history-wrap" id="historyWrap" hidden>
-                    <div class="section-head"><h2 id="historyTitle" style="font-size:14px">추론이력</h2></div>
-                    <div class="table-wrap"><table><colgroup><col style="width:30%"><col style="width:16%"><col style="width:16%"><col style="width:10%"><col style="width:28%"></colgroup><thead><tr><th>데이터 수신일시</th><th>점수</th><th>임계치</th><th>이상</th><th>추론 시각</th></tr></thead><tbody id="historyBody"></tbody></table></div>
-                </div>
-            </section>
+          </div>
+          <section class="card">
+            <div class="section-head">
+              <h2>테스트 이력</h2>
+              <span id="historyCount" class="count">0건</span>
+              <span class="spacer"></span>
+              <label
+                >모델
+                <select id="histModel" style="width: auto; min-width: 180px">
+                  <option value="">전체</option>
+                </select></label
+              >
+              <label
+                >판정
+                <select id="histAnomaly" style="width: auto">
+                  <option value="">전체</option>
+                  <option value="Y">이상만</option>
+                  <option value="N">정상만</option>
+                </select></label
+              >
+              <!-- 테스트 이력 삭제(2026-12-02): 수동 기록만 지운다. 실시간(auto) 결과는 서버에서 막는다. -->
+              <button type="button" class="stop" id="histDeleteChecked" disabled>
+                고른 이력 삭제 (<span id="histChecked">0</span>건)
+              </button>
+              <button type="button" class="stop" id="histDeleteAll" title="지금 센서와 위 모델·판정 조건에 맞는 테스트 이력을 모두 지웁니다">
+                조건에 맞는 이력 모두 삭제
+              </button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <colgroup>
+                  <col style="width: 6%" />
+                  <col style="width: 19%" />
+                  <col style="width: 22%" />
+                  <col style="width: 19%" />
+                  <col style="width: 12%" />
+                  <col style="width: 11%" />
+                  <col style="width: 11%" />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th>
+                      <input type="checkbox" id="histAll" aria-label="이 페이지 이력 전체 선택" title="이 페이지 이력 전체 선택" />
+                    </th>
+                    <th>테스트 시각</th>
+                    <th>모델</th>
+                    <th>데이터 수신일시</th>
+                    <th>점수</th>
+                    <th>임계치</th>
+                    <th>판정</th>
+                  </tr>
+                </thead>
+                <tbody id="historyBody">
+                  <tr>
+                    <td colspan="7" class="empty">센서를 고르세요.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div id="historyPages" class="pagination"></div>
+            <p class="chart-note">
+              수동 테스트 기록만 보입니다. 줄을 누르면 위 그래프에 그 데이터를
+              그립니다. 노란 줄은 방금 테스트한 결과입니다. 삭제는 테스트
+              기록만 지우고, 실시간 자동 추론 결과는 그대로 둡니다.
+            </p>
+          </section>
         </div>
-    </div>
-</main>
-<script src="/static/chart.umd.min.js"></script>
-<script src="/static/hammer.min.js"></script>
-<script src="/static/chartjs-plugin-zoom.min.js"></script>
-<script src="/static/api.js?v=1"></script>
-<script src="/static/graph.js?v=18"></script>
-<script src="/static/theme.js?v=5"></script>
-<script src="/static/model.js?v=4"></script>
-<script src="/static/ultrasonic-db.js?v=3"></script>
-</body>
+      </section>
+    </main>
+
+    <!-- 모델 생성 모달(데이터 확인 '이 데이터로 모델 만들기') -->
+    <dialog class="train-dialog" id="trainDialog" aria-labelledby="trainTitle">
+      <div class="dlg-head">
+        <h2 id="trainTitle">모델 만들기</h2>
+        <button
+          type="button"
+          class="secondary"
+          id="trainClose"
+          aria-label="닫기"
+        >
+          닫기
+        </button>
+      </div>
+      <div class="dlg-body">
+        <div class="dlg-summary" id="trainSummary"></div>
+        <label
+          class="dlg-field"
+          for="modelName"
+          style="flex-direction: column; align-items: stretch"
+          ><span>모델명 (필수, 중복 불가)</span>
+          <input
+            id="modelName"
+            maxlength="60"
+            placeholder="예: 1호기 펌프 정상 12월"
+          />
+        </label>
+        <details>
+          <summary>고급 설정 (기본값 그대로 써도 됩니다)</summary>
+          <div class="param-grid">
+            <label for="modelType">모델</label
+            ><select id="modelType">
+              <option>CNN</option>
+            </select>
+            <label for="learningRate">학습률</label
+            ><input
+              id="learningRate"
+              type="number"
+              value="0.00005"
+              step="0.00001"
+              min="0"
+            />
+            <label for="support">Support</label
+            ><input id="support" type="number" value="5" min="1" />
+            <label for="query">Query</label
+            ><input id="query" type="number" value="8" min="1" />
+            <label for="filter">필터</label
+            ><input id="filter" type="number" value="20" min="1" />
+            <label for="epochs">반복</label
+            ><input id="epochs" type="number" value="20" min="1" />
+          </div>
+          <p class="chart-note">
+            입력은 FFT 크기 M 320점(센서 원본)입니다. 반복이 많을수록 오래
+            걸립니다.
+          </p>
+        </details>
+        <p class="chart-note" style="margin: 0">
+          AI 서버에서 학습이 끝날 때까지 기다립니다(수십 초~수 분). 임계치는
+          학습 점수 최댓값으로 정해지고, 설정 > 진단모델에서 바꿀 수 있습니다.
+        </p>
+        <p class="result-line" id="trainResult" style="margin: 0"></p>
+        <div class="dlg-done" id="trainDone" hidden></div>
+      </div>
+      <div class="dlg-foot" id="trainFoot">
+        <button type="button" class="secondary" id="trainCancel">취소</button>
+        <button type="button" class="go" id="trainButton">모델 생성</button>
+      </div>
+      <div class="dlg-foot" id="trainAfter" hidden>
+        <button type="button" class="secondary" id="afterClose">닫기</button>
+        <button type="button" id="afterTest">이 모델로 테스트 →</button>
+        <button type="button" class="go" id="afterManage">
+          모델 관리(설정)에서 보기 →
+        </button>
+      </div>
+    </dialog>
+
+    <script src="/static/chart.umd.min.js"></script>
+    <script src="/static/hammer.min.js"></script>
+    <script src="/static/chartjs-plugin-zoom.min.js"></script>
+    <script src="/static/api.js?v=1"></script>
+    <script src="/static/graph.js?v=18"></script>
+    <script src="/static/theme.js?v=5"></script>
+    <script src="/static/ultrasonic-db.js?v=4"></script>
+    <script src="/static/model.js?v=16"></script>
+  </body>
 </html>

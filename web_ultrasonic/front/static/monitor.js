@@ -16,6 +16,8 @@ let monitorLive = false;
 let savedMqttFilled = false;
 let wasLive = null;
 let lastKey = "";
+let lastTarget = "";
+let lastView = null;
 
 const escapeHtml = (text) => String(text ?? "").replace(/[&<>"']/g, (ch) => (
   { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]
@@ -31,6 +33,43 @@ function makeChart(id, yTitle) {
 const magChart = makeChart("magChart", "FFT 크기 M (센서 원본)");
 const dbChart = makeChart("dbChart", "추정 dB SPL");
 GraphView.bindAxisBar({ mag: magChart, db: dbChart });
+
+function currentMagUnit() {
+  const box = $("magUnit");
+  return box ? box.value : "mag";
+}
+
+function applyMagUnitMeta(code) {
+  const info = window.UltrasonicUnit ? window.UltrasonicUnit.info(code) : { title: "FFT 크기 M (센서 원본)", short: "FFT 크기 M", formula: "" };
+  if ($("magTitle")) $("magTitle").textContent = info.title;
+  if ($("magFormula")) $("magFormula").textContent = info.formula;
+  GraphView.axes(magChart, "Frequency (kHz)", info.title);
+  const opt = $("axisTarget") && $("axisTarget").querySelector('option[value="mag"]');
+  if (opt) opt.textContent = info.short;
+  return info;
+}
+
+if ($("magUnit")) {
+  const initialUnit = window.UltrasonicUnit ? window.UltrasonicUnit.saved() : "mag";
+  $("magUnit").value = initialUnit;
+  applyMagUnitMeta(initialUnit);
+  $("magUnit").addEventListener("change", () => {
+    const code = window.UltrasonicUnit ? window.UltrasonicUnit.save($("magUnit").value) : $("magUnit").value;
+    applyMagUnitMeta(code);
+    magChart.$lockY = false;
+    delete magChart.options.scales.y.min;
+    delete magChart.options.scales.y.max;
+    $("axisTarget").dispatchEvent(new Event("change"));
+    lastKey = "";
+    draw(lastTarget, lastView);
+  });
+}
+
+// 보정값을 저장하면 서버에서 새 dB SPL 곡선을 즉시 받아 다시 그린다(ultrasonic-db.js가 부른다).
+window.onUltrasonicDbSaved = () => {
+  lastKey = "";
+  refresh().catch(() => {});
+};
 
 /** 새 데이터를 그리기 전에 확대를 푼다. X·Y 고정을 켠 축은 그 범위를 그대로 둔다. */
 function loosen(target) {
@@ -58,17 +97,23 @@ $("resetZoom").onclick = () => [magChart, dbChart].forEach((chart) => {
 
 /** 서버가 준 최신 스펙트럼을 두 그래프와 정보 칩에 그린다. 같은 수신이면 다시 그리지 않는다(확대 유지). */
 function draw(target, view) {
-  const key = view ? `${target}|${view.received_at}|${view.db_formula}` : "";
+  lastTarget = target || "";
+  lastView = view || null;
+  const unit = currentMagUnit();
+  const key = view ? `${target}|${view.received_at}|${view.db_formula}|${unit}` : `empty|${unit}`;
   if (key === lastKey) return;
   lastKey = key;
+  const meta = applyMagUnitMeta(unit);
+  const magValues = view ? (window.UltrasonicUnit ? window.UltrasonicUnit.convert(unit, view.y, view.db_y) : view.y) : [];
   const pairs = (xs, ys) => (xs || []).map((x, i) => ({ x, y: ys[i] })).filter((p) => p.y != null && Number.isFinite(p.y));
-  magChart.data.datasets = view ? [{ label: `${target} FFT 크기 M`, borderColor: "#c05b13", data: pairs(view.x, view.y) }] : [];
+  magChart.data.datasets = view ? [{ label: `${target} ${meta.short}`, borderColor: "#c05b13", data: pairs(view.x, magValues) }] : [];
   dbChart.data.datasets = view ? [{ label: `${target} ${view.db_label}`, borderColor: "#1f77b4", data: pairs(view.x, view.db_y) }] : [];
   [magChart, dbChart].forEach((chart) => {
     GraphView.clearPin(chart);
     loosen(chart);
     chart.update("none");
   });
+  if ($("dbFormula") && view && view.db_formula) $("dbFormula").textContent = view.db_formula;
   const info = $("info");
   if (!view) {
     info.textContent = "수신 대기";

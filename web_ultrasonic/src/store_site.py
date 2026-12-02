@@ -457,7 +457,7 @@ class SiteMixin:
                 LEFT JOIN sensor_config c ON c.mac=d.mac
                 LEFT JOIN ai_infer i ON i.id = (
                     SELECT ai.id FROM ai_infer ai JOIN packet pp ON pp.id = ai.packet_id
-                    WHERE pp.mac = d.mac ORDER BY ai.id DESC LIMIT 1
+                    WHERE pp.mac = d.mac AND ai.source = 'auto' ORDER BY ai.id DESC LIMIT 1
                 )
                 LEFT JOIN packet p ON p.id = i.packet_id
                 LEFT JOIN ai_model m ON m.id = i.model_id

@@ -1,19 +1,88 @@
 /*
- * 초음파 dB SPL 보정(2026-12-02, docs/초음파_FFT_dBSPL_7단계_요약_NM.pdf). 진단모델 화면(/model)의 '보정' 칸.
+ * 초음파 그래프 Y축 단위 변환(M · mV · V · mPa) 및 dB SPL 보정(2026-12-02, docs/초음파_FFT_dBSPL_7단계_요약_NM.pdf).
+ * 진단모델(/model)과 센서 수신 모니터(/receiver) 두 화면이 함께 쓴다.
  *
- *   추정 dB SPL = 20·log10(M) + 기준 상수(기본 63.4) + 주파수 보정(kHz별 dB, 직선 보간)
- *
- * - 값은 서버(/api/analysis/ultrasonic-db, SQLite app_setting 'ultrasonic_db')에 저장된다.
- *   수신 모니터와 진단모델 화면이 같은 값을 쓴다.
- * - 주파수 보정: kHz·dB 칸에 넣고 '+'로 한 점씩 추가한다(같은 kHz면 값을 바꾼다). 표에서 dB를 고치거나 삭제한다.
- *   표는 kHz 순으로 정렬해 보인다. '저장·적용'을 눌러야 서버에 반영된다(저장 전에는 안내에 '저장 안 됨'이 보인다).
- * - '마이크 응답 보정 넣기': Knowles SPW0878LR5H-1 데이터시트(docs/knowles_…pdf) 5쪽 Figure 7
- *   'Typical Free Field Ultrasonic Response'의 NM 곡선(1 kHz 대비 감도)을 눈으로 읽은 값(±2 dB 정도).
- *   63.4는 45 kHz 감도(+20 dB)를 넣어 만든 값이라, 다른 주파수는 (45 kHz 감도 − 그 주파수 감도)만큼 더한다.
- *   마이크만 보정한다. 증폭·필터 회로의 주파수별 이득 차이는 들어 있지 않다(하드웨어 실측 필요).
- * - 저장하면 window.onUltrasonicDbSaved(진단모델 화면)로 지금 그래프를 다시 그린다.
+ * 1. window.UltrasonicUnit: 위쪽 스펙트럼 그래프 Y축을 원본 M / 추정 ADC 전압(mV·V) / 추정 음압(mPa)으로 전환.
+ *    아래쪽 '추정 dB SPL' 그래프는 고정.
+ *    - M: 센서(STM32) Q15 정규화 FFT 크기 원본
+ *    - mV / V: V_ADC,peak ≈ M × 32.8 V (= M × 32,800 mV)
+ *    - mPa: P_RMS ≈ 0.02 × 10^(추정 dB SPL / 20) mPa (보정값 반영, 20 µPa = 0.02 mPa 기준)
+ * 2. 보정 칸(<details class="db-settings">, 기본 접힘):
+ *    추정 dB SPL = 20·log10(M) + 기준 상수(기본 63.4) + 주파수 보정(기본 Knowles SPW0878LR5H-1 NM 13점, 직선 보간).
+ *    저장(/api/analysis/ultrasonic-db)하면 수신 모니터와 진단모델 화면에 함께 적용되고,
+ *    window.onUltrasonicDbSaved()가 있으면 현재 그래프를 즉시 다시 그린다.
  */
 (() => {
+  const UNIT_KEY = "ultra-mag-unit";
+  const UNITS = {
+    mag: {
+      title: "FFT 크기 M (센서 원본)",
+      short: "FFT 크기 M",
+      formula: "STM32 Q15 정규화 FFT 크기 (Fs 204.8 kHz · 1024점 · Hann)",
+    },
+    mv: {
+      title: "추정 ADC 피크 전압 (mV)",
+      short: "추정 ADC 전압 (mV)",
+      formula: "V_ADC,peak ≈ M × 32,800 mV (14비트 차동 ADC · Hann · FFT 1회)",
+    },
+    v: {
+      title: "추정 ADC 피크 전압 (V)",
+      short: "추정 ADC 전압 (V)",
+      formula: "V_ADC,peak ≈ M × 32.8 V (14비트 차동 ADC · Hann · FFT 1회)",
+    },
+    mpa: {
+      title: "추정 음압 (mPa RMS)",
+      short: "추정 음압 (mPa)",
+      formula: "P_RMS ≈ 0.02 × 10^(추정 dB SPL / 20) mPa (기준 상수·주파수 보정 반영)",
+    },
+  };
+
+  function unitInfo(code) {
+    return UNITS[code] || UNITS.mag;
+  }
+
+  function savedUnit() {
+    try {
+      const value = localStorage.getItem(UNIT_KEY);
+      return value && UNITS[value] ? value : "mag";
+    } catch (_err) {
+      return "mag";
+    }
+  }
+
+  function saveUnit(code) {
+    const valid = UNITS[code] ? code : "mag";
+    try {
+      localStorage.setItem(UNIT_KEY, valid);
+    } catch (_err) {
+      /* 저장 불가 환경 무시 */
+    }
+    return valid;
+  }
+
+  function convert(code, magnitudes, dbSpls) {
+    const mags = magnitudes || [];
+    const dbs = dbSpls || [];
+    if (code === "mv") {
+      return mags.map((m) => (m == null || !Number.isFinite(m) ? null : m * 32800));
+    }
+    if (code === "v") {
+      return mags.map((m) => (m == null || !Number.isFinite(m) ? null : m * 32.8));
+    }
+    if (code === "mpa") {
+      return mags.map((m, i) => {
+        const db = dbs[i];
+        if (db != null && Number.isFinite(db)) return 0.02 * Math.pow(10, db / 20);
+        if (m === 0) return 0;
+        return null;
+      });
+    }
+    return mags;
+  }
+
+  window.UltrasonicUnit = { UNITS, info: unitInfo, saved: savedUnit, save: saveUnit, convert };
+
+  /* ---------------- dB SPL 보정 UI ---------------- */
   const offsetBox = document.getElementById("ultraDbOffset");
   if (!offsetBox) return;
   const rowsBox = document.getElementById("corrRows");
@@ -23,13 +92,6 @@
   let defaults = { offset_db: 63.4, corrections: [] };
   let points = []; // [[kHz, dB], ...] kHz 순
   let saved = "";  // 마지막으로 서버에 저장된 값(바뀐 것이 있는지 비교)
-
-  // Figure 7 NM 곡선 읽은 값(kHz, 1 kHz 대비 dB) → 보정 dB = 19.8 − 감도. 45 kHz가 0.
-  const MIC_NM_RESPONSE = [
-    [25, 4.0], [30, 6.0], [35, 10.5], [40, 14.0], [45, 19.8], [50, 15.0], [55, 9.0],
-    [59, 5.5], [62, 8.0], [65, 7.0], [70, 5.5], [75, 4.0], [80, 3.0],
-  ];
-  const MIC_CORRECTION = MIC_NM_RESPONSE.map(([khz, db]) => [khz, Math.round((19.8 - db) * 10) / 10]);
 
   const snapshot = () => JSON.stringify({ o: offsetBox.value.trim(), p: points });
   function setNote(text, tone) {
@@ -125,7 +187,7 @@
       return;
     }
     fill(data.config);
-    setNote(`저장했습니다 · 기준 ${data.config.offset_db} dB · 보정 ${data.config.corrections.length}점 · 수신 모니터에도 적용`, "ok");
+    setNote(`저장했습니다 · 기준 ${data.config.offset_db} dB · 보정 ${data.config.corrections.length}점 · 수신 모니터·진단모델에 함께 적용`, "ok");
     if (typeof window.onUltrasonicDbSaved === "function") window.onUltrasonicDbSaved();
   }
 
@@ -134,17 +196,9 @@
     save({ offset_db: offset, corrections: points });
   });
   document.getElementById("ultraDbReset").addEventListener("click", () => {
-    if (confirm("기준 상수 63.4, 주파수 보정 없음으로 되돌려 저장할까요?")) save(defaults);
+    const count = (defaults.corrections || []).length;
+    if (confirm(`기본 보정값(기준 상수 ${defaults.offset_db} · 주파수 보정 ${count}점)으로 되돌려 저장할까요?`)) save(defaults);
   });
-  const micButton = document.getElementById("ultraDbMic");
-  if (micButton) {
-    micButton.addEventListener("click", () => {
-      if (points.length && !confirm("지금 표의 보정 점을 마이크 응답 보정 13점으로 바꿀까요?")) return;
-      points = MIC_CORRECTION.map((p) => p.slice());
-      render();
-      setNote("마이크 응답 보정(데이터시트 Figure 7 NM, 읽은 값 ±2 dB)을 넣었습니다. 회로 이득 차이는 빠져 있습니다 · '저장·적용'을 눌러야 반영됩니다", "warn");
-    });
-  }
   render();
   load().catch(() => setNote("설정을 읽지 못했습니다", "bad"));
 })();
