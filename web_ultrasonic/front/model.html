@@ -1122,11 +1122,9 @@
                   <option value="">센서를 고르세요</option>
                 </select>
                 <span class="spacer"></span>
-                <button type="button" class="go" id="testOne">
-                  고른 데이터 추론
-                </button>
-                <button type="button" id="testChecked">
-                  체크한 데이터 추론 (<span id="tChecked">0</span>건)
+                <!-- 데이터 추론 하나로(2026-12-02): 체크한 데이터가 있으면 그것 전부, 없으면 목록에서 누른 1건. -->
+                <button type="button" class="go" id="testRun" title="체크한 데이터(없으면 누른 1건)를 추론합니다">
+                  데이터 추론 (<span id="tChecked">0</span>건)
                 </button>
                 <button type="button" class="stop" id="testStop" hidden>
                   중지
@@ -1135,8 +1133,9 @@
               <p class="result-line" id="testStatus" style="margin: 0"></p>
               <div class="result-box" id="testResult">
                 <span class="chart-note"
-                  >목록에서 데이터를 누르고(1건) 또는 체크하고(여러 건)
-                  추론하세요.</span
+                  >목록에서 데이터를 하나 누르거나 여러 건 체크한 뒤 '데이터
+                  추론'을 누르세요. 체크한 것이 있으면 체크한 데이터를 모두
+                  추론합니다.</span
                 >
               </div>
               <!-- 그래프 2장(데이터 확인과 같음): 위 = FFT 크기 M(센서 원본, 모델 입력), 아래 = 추정 dB SPL -->
@@ -1306,6 +1305,6 @@
     <script src="/static/graph.js?v=18"></script>
     <script src="/static/theme.js?v=5"></script>
     <script src="/static/ultrasonic-db.js?v=4"></script>
-    <script src="/static/model.js?v=16"></script>
+    <script src="/static/model.js?v=17"></script>
   </body>
 </html>

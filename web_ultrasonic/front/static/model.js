@@ -454,7 +454,9 @@ const tList = PacketList("t", {
       <td class="${test && r.t_anomaly ? "abnormal" : ""}">${test ? fmt(r.t_score) : "-"}</td>
       <td>${test ? verdictHtml(r.t_anomaly) : '<span class="chart-note">-</span>'}</td>`;
   },
-  onActivate: () => drawTest(),
+  onActivate: () => { drawTest(); syncTestButton(); },
+  // '데이터 추론 (N건)'의 N = 체크 수(없으면 누른 1건). 부품이 체크 수를 먼저 쓰고 여기서 덮어쓴다.
+  onChange: () => syncTestButton(),
   onSensor: () => { loadTestModels(); loadHistory(1); },
 });
 
@@ -531,14 +533,33 @@ async function afterTest() {
   await Promise.all([tList.search(tList.page), loadHistory(1)]);
 }
 
-$("testOne").onclick = async () => {
+/** '데이터 추론' 대상: 체크한 데이터가 있으면 그것 전부, 없으면 목록에서 누른 1건. */
+function testTargets() {
+  const ids = [...tList.checked.keys()];
+  if (ids.length) return ids;
+  return tList.activeId ? [tList.activeId] : [];
+}
+/** 버튼의 건수를 지금 대상 수로 맞춘다(체크·줄 클릭 때마다). */
+function syncTestButton() {
+  $("tChecked").textContent = testTargets().length;
+}
+
+$("testRun").onclick = async () => {
   const modelId = testModelOrAlert();
   if (!modelId) return;
-  if (!tList.activeId) return alert("목록에서 추론할 데이터를 한 줄 누르세요.");
-  $("testOne").disabled = true;
+  const ids = testTargets();
+  if (!ids.length) return alert("목록에서 데이터를 하나 누르거나 체크하세요(머리 체크박스 = 조회 결과 전체).");
+  if (ids.length === 1) return runSingle(modelId, ids[0]);
+  return runBatch(modelId, ids);
+};
+
+/** 1건: 판정·점수·임계치 막대를 크게 보인다. 그래프도 그 데이터로 맞춘다. */
+async function runSingle(modelId, packetId) {
+  $("testRun").disabled = true;
   setLine($("testStatus"), "추론 중…", "busy");
   try {
-    const r = await runOne(modelId, tList.activeId);
+    if (tList.activeId !== packetId) tList.activate(packetId);
+    const r = await runOne(modelId, packetId);
     setLine($("testStatus"), "");
     $("testResult").innerHTML = `<span class="verdict-big ${r.anomaly ? "verdict bad" : "verdict ok"}">${r.anomaly ? "이상" : "정상"}</span>
       &nbsp;점수 <b>${fmt(r.score)}</b> / 임계치 ${fmt(r.threshold)} · ${esc(r.model_name)} · 데이터 ${when(r.received_at)}
@@ -547,21 +568,17 @@ $("testOne").onclick = async () => {
   } catch (error) {
     setLine($("testStatus"), error.message, "bad");
   } finally {
-    $("testOne").disabled = false;
+    $("testRun").disabled = false;
   }
-};
+}
 
-$("testChecked").onclick = async () => {
-  const modelId = testModelOrAlert();
-  if (!modelId) return;
-  const ids = [...tList.checked.keys()];
-  if (!ids.length) return alert("추론할 데이터를 체크하세요(머리 체크박스 = 조회 결과 전체).");
+/** 여러 건: 차례로 추론하고(최대 200건, 중지 가능) 이상·정상 건수와 점수 요약을 보인다. */
+async function runBatch(modelId, ids) {
   if (ids.length > BATCH_MAX) return alert(`한 번에 ${BATCH_MAX}건까지 추론합니다. 지금 ${ids.length}건 체크.`);
   const model = app.testModels.find((m) => m.id === modelId);
   if (!confirm(`'${model ? model.name : modelId}'(으)로 체크한 ${ids.length}건을 추론합니다. 진행할까요?`)) return;
   app.stop = false;
-  $("testChecked").disabled = true;
-  $("testOne").disabled = true;
+  $("testRun").disabled = true;
   $("testStop").hidden = false;
   const scores = [];
   let bad = 0, failed = 0, threshold = null, lastError = "";
@@ -587,11 +604,10 @@ $("testChecked").onclick = async () => {
       <div class="chart-note">아래 테스트 이력에 노란 줄로 보입니다.</div>`;
     await afterTest();
   } finally {
-    $("testChecked").disabled = false;
-    $("testOne").disabled = false;
+    $("testRun").disabled = false;
     $("testStop").hidden = true;
   }
-};
+}
 $("testStop").onclick = () => { app.stop = true; };
 
 /* ---------------- 테스트 이력(수동만) ---------------- */
