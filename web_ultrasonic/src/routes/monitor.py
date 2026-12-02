@@ -1,9 +1,8 @@
-"""/api/monitor. 수신 연결, 최신 그래프, 센서 명령."""
+"""/api/monitor. 수신 연결, 최신 초음파 스펙트럼, 초음파 MODE 명령(web_ultrasonic, 2026-12-02 진동 명령 삭제)."""
 
 from fastapi import APIRouter, HTTPException
 
-from web_ultrasonic.src import core as mon
-from web_ultrasonic.src.monitor_service import _sensor_config, custom_profile, subscribe_qos
+from web_ultrasonic.src.monitor_service import subscribe_qos, ultrasonic_config
 from web_ultrasonic.src.runtime import monitor
 
 router = APIRouter()
@@ -60,88 +59,30 @@ def monitor_clear_logs():
 
 @router.get("/api/monitor/state")
 def monitor_state(device: str = ""):
-    """지금 수신 상태와 최신 그래프를 돌려준다."""
+    """지금 수신 상태와 고른(없으면 최근) MAC의 최신 스펙트럼(FFT 크기 M + 추정 dB SPL)."""
     return monitor.state(device)
-
-
-@router.post("/api/monitor/fft-check")
-async def monitor_fft_check(body: dict):
-    """수신 중인 RAW의 FFT 왕복 검사를 돌려준다."""
-    try:
-        return monitor.fft_check(str(body.get("device") or ""))
-    except Exception as exc:
-        raise HTTPException(400, str(exc)) from exc
-
-
-@router.post("/api/monitor/view")
-async def monitor_view(body: dict):
-    """그래프 옵션과 창 길이를 바꾸고 최신 그래프를 다시 준다."""
-    monitor.view_options = body.get("options") or {}
-    if body.get("window") is not None:
-        monitor.window = str(body.get("window") or "전체")
-    return monitor.state(str(body.get("device") or ""))
 
 
 @router.post("/api/monitor/command")
 def monitor_command(body: dict):
-    """고른 MAC에 START, STOP, 설정 적용, 설정 조회를 보낸다.
+    """초음파 명령. def라 스레드 풀에서 돈다(PUBACK을 최대 10초 기다린다).
 
-    async가 아니라 def다. STOP은 단계마다 PUBACK을 최대 10초 기다리므로, 스레드 풀에서 돌아야
-    그동안 다른 화면 요청(상태 조회 등)이 막히지 않는다.
+    - action "apply": 초음파 MODE 명령(수신기 V070 _send_ultrasonic_retain). 대상 MAC 1대만, QoS 1·retain.
+      값은 ultra_mode(0 운영 / 1 데이터 수집), ultra_commpath(MODE 1), ultra_period. MODE 2는 서버에서 보내지 않는다.
+    - action "query": 현재 설정 조회 {"CONFIG":"?"}(retain 아님, MAC 1대).
     """
     action = str(body.get("action") or "")
     macs = [str(item).strip() for item in body.get("macs") or [] if str(item).strip()]
-    sensor = str(body.get("sensor") or "ADXL").upper()
-    # 0도 올바른 주기다. 값이 아예 없을 때만 1을 쓴다(예전 `or 1`은 0을 1로 바꿨다).
-    period = body.get("period")
-    if period is None:
-        period = 1
-    labels = mon.ADXL_PROFILE_LABELS if sensor == "ADXL" else mon.PIEZO_PROFILE_LABELS
-    profile = body.get("profile") or labels[-1]
-    g_range = body.get("g_range") or "16"
-    piezo_gain = body.get("piezo_gain") if body.get("piezo_gain") is not None else "30"
     try:
-        # 직접 입력(2026-11-24): custom이 참이면 목록 대신 custom_rate·custom_count를 검사해 쓴다(STOP의 normal에도).
-        if body.get("custom"):
-            profile = custom_profile(sensor, body.get("custom_rate"), body.get("custom_count"))
+        if len(macs) != 1:
+            raise ValueError("명령은 대상 MAC 1대만 지정하세요")
         if action == "query":
-            if len(macs) != 1:
-                raise ValueError("현재 설정 조회는 센서 MAC 1개만 선택하세요")
             payload = monitor.publish_config(macs, {"CONFIG": "?"}, "현재 설정 조회", retain=False)
-        elif action == "stop" or (action == "apply" and str(body.get("sensor_type") or "").strip() == "0"):
-            # 수신기 V063: '설정 적용'에서 센서 타입 0을 고르면 STOP과 같은 절차를 밟는다.
-            # 수신기 V057 STOP: SENSORTYPE 0 → retain 삭제 → normal(종류가 PIEZO면 1, 아니면 2).
-            # normal 설정은 지금 화면 칸(주기, Fs+N, G Range, 게인)으로 만든다. 칸 값이 잘못되면 아무것도 보내지 않는다.
-            normal = _sensor_config(
-                sensor,
-                period,
-                profile,
-                sensor_type="1" if sensor == "PIEZO" else "2",
-                g_range=g_range,
-                piezo_gain=piezo_gain,
-            )
-            payload = monitor.stop_to_normal(macs, normal, "STOP")
-        elif action in ("start", "apply"):
-            label = "START" if action == "start" else "설정 적용"
-            # 수신기 V063(2026-11-23 결정): START는 센서 타입 칸과 상관없이 collection으로 보낸다(PIEZO 3, MEMS 4).
-            # 설정 적용은 고른 값(1~4) 그대로. 0은 위 STOP 절차로 갔다.
-            sensor_type = ("3" if sensor == "PIEZO" else "4") if action == "start" else body.get("sensor_type")
-            payload = monitor.publish_config(
-                macs,
-                _sensor_config(
-                    sensor,
-                    period,
-                    profile,
-                    sensor_type=sensor_type,
-                    g_range=g_range,
-                    piezo_gain=piezo_gain,
-                ),
-                label,
-            )
+        elif action == "apply":
+            config = ultrasonic_config(body.get("ultra_mode"), body.get("ultra_commpath"), body.get("ultra_period"))
+            payload = monitor.publish_config(macs, config, f"초음파 MODE {config['MODE']}")
         else:
-            raise ValueError("명령은 start, stop, apply, query 중 하나여야 합니다")
+            raise ValueError("명령은 apply(초음파 MODE), query(현재 설정 조회) 중 하나여야 합니다")
     except Exception as exc:
         raise HTTPException(400, str(exc)) from exc
     return {"payload": payload, "state": monitor.state()}
-
-

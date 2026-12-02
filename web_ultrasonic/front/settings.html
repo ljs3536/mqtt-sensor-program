@@ -9,7 +9,7 @@
         document.documentElement.setAttribute("data-theme", theme);
       })();
     </script>
-    <link rel="stylesheet" href="/static/style.css?v=32" />
+    <link rel="stylesheet" href="/static/style.css?v=35" />
     <link rel="stylesheet" href="/static/theme.css?v=14" />
     <style>
       .settings-table {
@@ -69,6 +69,47 @@
       }
       .settings-table input.w-limit {
         width: 80px;
+      }
+      .settings-table select.w-model {
+        min-width: 170px;
+        max-width: 240px;
+      }
+      .auto-infer-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px 14px;
+        margin-bottom: 6px;
+      }
+      .auto-infer-bar label.check {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-weight: 700;
+      }
+      .auto-infer-bar .ai-pill {
+        font-size: 12px;
+        padding: 2px 9px;
+        border-radius: 10px;
+        background: #e2e8f0;
+        color: #475569;
+      }
+      .auto-infer-bar .ai-pill[data-ok="1"] {
+        background: #dcfce7;
+        color: #166534;
+      }
+      .auto-infer-bar .ai-pill[data-ok="0"] {
+        background: #fee2e2;
+        color: #991b1b;
+      }
+      .auto-infer-bar .th-box {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 13px;
+      }
+      .auto-infer-bar .th-box input {
+        width: 90px;
       }
       /* 진동 구간 칸: 양호 상한 · 주의 상한 · 위험 기준(mm/s RMS) 세 입력을 한 줄로 */
       .settings-zones {
@@ -276,9 +317,7 @@
       <nav>
         <a href="/">센서 현황</a>
         <a href="/receiver">센서 수신 모니터</a>
-        <a href="/generator">데이터 분석 CSV</a>
-        <a href="/studio">센서 데이터 분석</a>
-        <a href="/dashboard">통계</a>
+        <a href="/model">진단모델</a>
         <a class="active" href="/settings">설정</a>
       </nav>
     </header>
@@ -287,11 +326,29 @@
         <button type="button" data-tab="devices">장치 · 수신</button>
         <button type="button" data-tab="display">장치 표시</button>
         <button type="button" data-tab="plan">평면도 배치</button>
-        <button type="button" data-tab="stats">통계 데이터</button>
       </nav>
       <div data-panel="devices">
         <section class="card">
-          <h2>장치 이름 / 진동 구간</h2>
+          <h2>실시간 자동 추론</h2>
+          <div class="auto-infer-bar">
+            <label class="check">
+              <input type="checkbox" id="autoInferEnabled" />
+              <span>수신 시 자동 추론 사용</span>
+            </label>
+            <span class="ai-pill" id="settingsAiChip">AI 서버 확인 중…</span>
+            <span class="ai-pill" id="defaultModelChip">기본 모델 확인 중…</span>
+            <span class="th-box">
+              <label for="defaultThreshold">기본 모델 임계치</label>
+              <input id="defaultThreshold" type="number" step="0.0001" min="0" value="0.01" />
+              <button type="button" id="saveDefaultThreshold" class="secondary">저장</button>
+            </span>
+          </div>
+          <p class="hint" id="autoInferNote">
+            이름이 등록된 초음파 센서만 실시간 자동 추론을 수행합니다. 아래 표에서 전용 모델을 고르지 않으면 기본 모델(default)로 동작합니다.
+          </p>
+        </section>
+        <section class="card">
+          <h2>장치 이름 / 위치</h2>
           <div class="row add-row">
             <label>MAC<input id="newMac" placeholder="장치 MAC" /></label>
             <label>이름<input id="newName" placeholder="표시 이름" /></label>
@@ -300,9 +357,6 @@
                 id="newLocation"
                 placeholder="설치 위치"
                 maxlength="100"
-            /></label>
-            <label
-              >위험 기준 mm/s<input id="newLimit" class="w-num" value="4.5"
             /></label>
             <button type="button" id="addDevice">추가</button>
           </div>
@@ -313,7 +367,7 @@
                 <th>MAC</th>
                 <th>이름</th>
                 <th>위치</th>
-                <th>진동 구간 mm/s (양호 상한 · 주의 상한 · 위험 기준)</th>
+                <th>적용 모델</th>
                 <th>사진</th>
                 <th>패킷</th>
                 <th>마지막 수신</th>
@@ -340,12 +394,9 @@
                 <th>이름</th>
                 <th>MAC</th>
                 <th>위치</th>
-                <th title="끄면 이 센서를 센서 현황·분석·통계에서 숨깁니다">
+                <th title="끄면 이 센서를 센서 현황·진단모델 목록에서 숨깁니다">
                   화면 표시
                 </th>
-                <th>PIEZO</th>
-                <th>MEMS</th>
-                <th>초음파</th>
                 <th>지금</th>
                 <th>마지막 수신</th>
               </tr>
@@ -475,204 +526,10 @@
       통계 데이터: 통계 계산 기준(버전) + data_csv_web의 누적 CSV를 DB(packet)로 가져오기(관리용, csv_import.py, 2026-11-24).
       운영 서버처럼 이전 웹(SQLite 없음) 때 CSV만 쌓인 곳에서, 가져온 뒤 '지금 기준으로 다시 계산'으로 모든 기간 통계를 만든다.
     -->
-      <div data-panel="stats" hidden>
-        <!--
-          통계 계산 기준(2026-11-23, static/stat-profile.js, /api/db/stat-profile, src/stat_profile.py).
-          매시간 통계·센서 현황 경보가 쓰는 계산 기준이다. 저장하면 새 버전이 되고 그 버전으로 packet 전체를
-          다시 계산한다. 끝나기 전까지 화면·경보는 이전 통계를 본다. 그래프 화면의 서랍 설정과는 따로다.
-        -->
-        <section class="card" id="statProfileCard">
-          <h2>통계 계산 기준 <small id="spActive" class="hint"></small></h2>
-          <p class="hint">
-            매시간 통계와 센서 현황 경보가 쓰는 기준입니다. 저장하면 새 버전으로
-            남고, 그 기준으로 지금까지 받은 데이터를 다시 계산합니다(계산하는
-            동안에도 수신 저장은 그대로 됩니다). 분석 화면 그래프의 서랍
-            설정과는 따로입니다.
-          </p>
-          <div class="sp-grid">
-            <fieldset>
-              <legend>환산</legend>
-              <label
-                >1 LSB당 g <input id="spLsb" type="number" step="any"
-              /></label>
-              <label class="check"
-                ><input id="spFreqOn" type="checkbox" /><span
-                  >주파수 보정</span
-                ></label
-              >
-              <label
-                >주파수 나눗수 <input id="spDivisor" type="number" step="any"
-              /></label>
-              <label class="check"
-                ><input id="spSensOn" type="checkbox" /><span
-                  >감도 보정</span
-                ></label
-              >
-              <label
-                >저주파 경계 Hz <input id="spLowHz" type="number" step="any"
-              /></label>
-              <label
-                >고주파 경계 Hz <input id="spHighHz" type="number" step="any"
-              /></label>
-              <label
-                >저주파 감도 <input id="spLowSens" type="number" step="any"
-              /></label>
-              <label
-                >중간 절편 <input id="spMidIntercept" type="number" step="any"
-              /></label>
-              <label
-                >중간 기울기 <input id="spMidSlope" type="number" step="any"
-              /></label>
-              <label
-                >고주파 감도 <input id="spHighSens" type="number" step="any"
-              /></label>
-            </fieldset>
-            <fieldset>
-              <legend>필터 (FFT·PSD 계산 전)</legend>
-              <label class="check"
-                ><input id="spHpfOn" type="checkbox" /><span>HPF</span></label
-              >
-              <label
-                >HPF Hz <input id="spHpfHz" type="number" step="any"
-              /></label>
-              <label
-                >HPF 차수 <input id="spHpfOrder" type="number" min="1" max="12"
-              /></label>
-              <label class="check"
-                ><input id="spLpfOn" type="checkbox" /><span>LPF</span></label
-              >
-              <label
-                >LPF Hz <input id="spLpfHz" type="number" step="any"
-              /></label>
-              <label
-                >LPF 차수 <input id="spLpfOrder" type="number" min="1" max="12"
-              /></label>
-              <label class="check"
-                ><input id="spNotchOn" type="checkbox" /><span
-                  >Notch</span
-                ></label
-              >
-              <label
-                >Notch Hz <input id="spNotchHz" type="number" step="any"
-              /></label>
-              <label
-                >Notch 폭 Hz <input id="spNotchWidth" type="number" step="any"
-              /></label>
-              <p class="hint">
-                세트의 Fs/2 이상인 필터는 그 세트에서만 빠집니다(계산 메모에
-                남음).
-              </p>
-            </fieldset>
-            <fieldset>
-              <legend>Welch PSD</legend>
-              <label
-                >Window
-                <select id="spWindow"></select
-              ></label>
-              <label
-                >Kaiser β <input id="spBeta" type="number" step="any"
-              /></label>
-              <label
-                >구간 N
-                <select id="spSegment"></select
-              ></label>
-              <label
-                >Overlap %
-                <input id="spOverlap" type="number" min="0" max="95" step="any"
-              /></label>
-              <label
-                >평균 목표 구간 <input id="spTarget" type="number" min="1"
-              /></label>
-              <p class="hint">
-                속도 RMS = √(Σ 속도 PSD × Δf), SRSS = √(X² + Y² + Z²). 분석
-                데이터 저장(ZIP)과 같은 계산입니다.
-              </p>
-            </fieldset>
-          </div>
-          <div class="row">
-            <label
-              >메모
-              <input
-                id="spNote"
-                type="text"
-                maxlength="200"
-                placeholder="바꾼 이유(선택)"
-            /></label>
-          </div>
-          <div class="row">
-            <button type="button" id="spSave" class="primary">
-              저장하고 다시 계산
-            </button>
-            <button type="button" id="spRebuild">
-              지금 기준으로 다시 계산
-            </button>
-            <button
-              type="button"
-              id="spFromFiles"
-              title="그래프가 쓰는 mems_lsb_scale.json · mems_frequency_sensitivity.json 값으로 환산 칸을 채웁니다"
-            >
-              그래프 설정 파일 값 가져오기
-            </button>
-            <button type="button" id="spDefaults">기본값으로 채우기</button>
-            <button type="button" id="spExport">JSON 내보내기</button>
-            <label class="file-button"
-              >JSON 가져오기<input
-                id="spImport"
-                type="file"
-                accept=".json,application/json"
-                hidden
-            /></label>
-            <span id="spPhase" class="hint"></span>
-          </div>
-          <div class="csv-progress" id="spProgress" hidden><div></div></div>
-          <p id="spResult" class="csv-result"></p>
-          <details>
-            <summary>기준 버전 기록</summary>
-            <table class="sp-history">
-              <thead>
-                <tr>
-                  <th>버전</th>
-                  <th>저장 시각</th>
-                  <th>기준</th>
-                  <th>메모</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody id="spHistory"></tbody>
-            </table>
-          </details>
-        </section>
-        <section class="card">
-          <h2>CSV 데이터 가져오기</h2>
-          <p class="hint">
-            수신 CSV 폴더에 쌓인 데이터(MEMS X/Y/Z, PIEZO, 초음파)를 DB에
-            넣습니다. 이미 DB에 있는 패킷(같은 MAC·축·수신 시각)은 건너뛰므로
-            여러 번 눌러도 두 번 들어가지 않습니다. 가져오는 동안에도 센서
-            수신과 저장은 그대로 됩니다. 다 끝나면 위
-            <b>지금 기준으로 다시 계산</b>을 눌러 통계를 만드세요. 가져온
-            데이터는 센서 데이터 분석 화면에서도 열 수 있습니다.
-          </p>
-          <dl class="csv-stats-info">
-            <dt>CSV 폴더</dt>
-            <dd id="csvFolder">-</dd>
-            <dt>찾은 CSV</dt>
-            <dd id="csvFound">-</dd>
-            <dt>DB 패킷</dt>
-            <dd id="csvPackets">-</dd>
-          </dl>
-          <div class="row">
-            <button type="button" id="csvImportRun">CSV 데이터 가져오기</button>
-            <span id="csvPhase" class="hint"></span>
-          </div>
-          <div class="csv-progress" id="csvProgress" hidden><div></div></div>
-          <p id="csvResult" class="csv-result"></p>
-        </section>
-      </div>
     </main>
     <script src="/static/api.js?v=1"></script>
-    <script src="/static/settings.js?v=17"></script>
-    <script src="/static/stat-profile.js?v=2"></script>
-    <script src="/static/site.js?v=22"></script>
-    <script src="/static/theme.js?v=4"></script>
+    <script src="/static/settings.js?v=19"></script>
+    <script src="/static/site.js?v=25"></script>
+    <script src="/static/theme.js?v=5"></script>
   </body>
 </html>

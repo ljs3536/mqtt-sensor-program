@@ -1,0 +1,687 @@
+"""초음파 진단모델: 학습 데이터 조회, 모델 생성(학습), 추론, 기본 모델(default)·실시간 자동 추론 (2026-12-02).
+
+화면은 front/model.html(/model, 메뉴 '진단모델')과 front/settings.html(/settings). 계산은 AI 서버(ai_server_ultrasonic)가 한다.
+    학습: POST {AI}/update  {location, sensorData: ["v|v|…", …], saveUrl, nFilters, nSupport, nQuery, lr, epochs}
+          → {ok, scores[], min, max, mean}. 모델 파일 {saveUrl}/{location}.ckpt, {location}_prototype.npy
+    추론: POST {AI}/infer   {location, sensorData: "v|v|…", url}  → {ok, score}
+- sensorData는 초음파 패킷의 FFT 크기 M 320점(센서가 보낸 원본)을 '|'로 이은 글자다. LDMS와 같은 형식.
+- 기본 모델(default): file_key='default', mac='*', 초기 임계치 0.01.
+  모델 파일(default.ckpt, default_prototype.npy)은 site_files와 같은 규칙으로 모델 폴더에 둔다:
+  로컬 web_ultrasonic/models/, Docker SENSOR_DATA_DIR/models(/data/models).
+  이름이 등록된 초음파 센서는 전용 모델을 지정하기 전까지 이 기본 모델로 실시간 자동 추론을 수행한다.
+- 센서별 적용 모델(device.active_model_id):
+  NULL = 기본 모델(default), 0 = 실시간 추론 끄기, 양수 = 진단모델에서 생성한 ai_model.id.
+- 모델 폴더(MODEL_DIR)는 웹과 AI 서버가 같이 본다. 경로가 다르면 AI_MODEL_DIR 환경변수로 따로 준다.
+- AI 서버 주소: 환경변수 AI_SERVER_URL(기본 http://127.0.0.1:8000).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import queue
+import shutil
+import threading
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+
+from web_ultrasonic.src import core as gen
+from web_ultrasonic.src import ultrasonic_db
+from web_ultrasonic.src.paths import DB_FILE, DEFAULT_MODEL_SEED_DIR, MODEL_DIR
+
+AI_SERVER_URL = os.environ.get("AI_SERVER_URL", "").strip() or "http://127.0.0.1:8000"
+TRAIN_TIMEOUT_S = 1800
+INFER_TIMEOUT_S = 120
+MAX_TRAIN_PACKETS = 500
+AUTO_INFER_QUEUE_SIZE = 200
+AUTO_INFER_ERROR_LOG_INTERVAL_S = 30.0
+
+DEFAULT_MODEL_KEY = "default"
+DEFAULT_MODEL_NAME = "기본 모델 (default)"
+DEFAULT_MODEL_MAC = "*"
+DEFAULT_MODEL_THRESHOLD = 0.01
+AUTO_INFER_SETTING_KEY = "auto_infer"
+
+# 화면 기본값 = 학습 스크립트의 예전 고정값(LDMS와 같음)
+DEFAULT_PARAMS = {"model_type": "CNN", "lr": 5.0e-05, "support": 5, "query": 8, "filters": 20, "epochs": 20}
+
+
+def _now():
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def _ensure_tables(store):
+    with store.lock:
+        store._conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS ai_model (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                mac TEXT NOT NULL,
+                model_type TEXT NOT NULL DEFAULT 'CNN',
+                file_key TEXT NOT NULL DEFAULT '',
+                params TEXT NOT NULL DEFAULT '{}',
+                sample_count INTEGER NOT NULL DEFAULT 0,
+                score_min REAL,
+                score_max REAL,
+                score_mean REAL,
+                threshold REAL,
+                status TEXT NOT NULL DEFAULT 'training',
+                error TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                trained_at TEXT
+            );
+            CREATE TABLE IF NOT EXISTS ai_model_packet (
+                model_id INTEGER NOT NULL REFERENCES ai_model(id) ON DELETE CASCADE,
+                packet_id INTEGER NOT NULL,
+                PRIMARY KEY (model_id, packet_id)
+            );
+            CREATE TABLE IF NOT EXISTS ai_infer (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                packet_id INTEGER NOT NULL,
+                model_id INTEGER NOT NULL REFERENCES ai_model(id) ON DELETE CASCADE,
+                score REAL NOT NULL,
+                threshold REAL,
+                anomaly INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_ai_infer_packet ON ai_infer(packet_id, id);
+            CREATE INDEX IF NOT EXISTS idx_ai_infer_model ON ai_infer(model_id, id);
+            """
+        )
+        store._conn.commit()
+
+
+def _int(value, name, low=1, high=None):
+    try:
+        number = int(str(value).strip())
+    except (TypeError, ValueError):
+        raise ValueError(f"{name}은(는) 정수여야 합니다") from None
+    if number < low or (high is not None and number > high):
+        raise ValueError(f"{name}은(는) {low}~{high if high is not None else '∞'} 사이여야 합니다")
+    return number
+
+
+def _post_ai(path, body, timeout, ai_url=None):
+    """AI 서버에 JSON을 보내고 JSON을 받는다. 연결이 안 되면 이유를 한국어로."""
+    base = (ai_url or AI_SERVER_URL).rstrip("/")
+    request = urllib.request.Request(
+        base + path,
+        json.dumps(body).encode("utf-8"),
+        {"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            result = json.loads(response.read().decode("utf-8"))
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"AI 서버({base})에 연결하지 못했습니다: {exc.reason}") from None
+    except TimeoutError:
+        raise RuntimeError(f"AI 서버 응답 시간 초과({timeout}초)") from None
+    if not result.get("ok"):
+        raise RuntimeError(f"AI 서버 오류: {result.get('error') or result}")
+    return result
+
+
+class ModelService:
+    """진단모델 조회·학습·추론·기본 모델(default)·실시간 자동 추론 워커."""
+
+    def __init__(self, store, model_dir=None, ai_url=None, ai_model_dir=None):
+        self.store = store
+        self.model_dir = Path(model_dir) if model_dir else store.model_dir
+        self.model_dir.mkdir(parents=True, exist_ok=True)
+        self.ai_url = (ai_url or AI_SERVER_URL).strip()
+        if ai_model_dir:
+            self.ai_model_dir = str(ai_model_dir)
+        elif model_dir is not None or Path(store.path).resolve() != DB_FILE.resolve():
+            # 스크래치 DB/테스트용으로 별도 경로를 넘겼을 때는 환경변수 AI_MODEL_DIR로 덮어쓰지 않는다.
+            self.ai_model_dir = str(self.model_dir)
+        else:
+            self.ai_model_dir = os.environ.get("AI_MODEL_DIR", "").strip() or str(self.model_dir)
+
+        self._queue = queue.Queue(maxsize=AUTO_INFER_QUEUE_SIZE)
+        self._worker = None
+        self._stop_event = threading.Event()
+        self._log_fn = None
+        self._warned_missing = set()
+        self._last_error_log = {}
+
+        _ensure_tables(store)
+        self._seed_default_files()
+        self._ensure_default_model()
+
+    def _seed_default_files(self):
+        """이미지 내 기본 모델 폴더(default_model/)가 있고 model_dir에 아직 없으면 복사한다(덮어쓰지 않음)."""
+        if not DEFAULT_MODEL_SEED_DIR.exists():
+            return
+        for filename in (f"{DEFAULT_MODEL_KEY}.ckpt", f"{DEFAULT_MODEL_KEY}_prototype.npy"):
+            src = DEFAULT_MODEL_SEED_DIR / filename
+            dst = self.model_dir / filename
+            if src.exists() and not dst.exists():
+                try:
+                    shutil.copy2(src, dst)
+                except OSError:
+                    pass
+
+    def _ensure_default_model(self):
+        """공용 기본 모델(file_key='default', 초기 임계치 0.01)이 ai_model에 없으면 만든다."""
+        with self.store.lock:
+            row = self.store._conn.execute(
+                "SELECT id FROM ai_model WHERE file_key = ?", (DEFAULT_MODEL_KEY,)
+            ).fetchone()
+            if row is not None:
+                return int(row["id"])
+            cursor = self.store._conn.execute(
+                """INSERT INTO ai_model(
+                    name, mac, model_type, file_key, params, sample_count, threshold, status, error, created_at
+                ) VALUES (?, ?, 'CNN', ?, '{}', 0, ?, 'ready', '', ?)""",
+                (DEFAULT_MODEL_NAME, DEFAULT_MODEL_MAC, DEFAULT_MODEL_KEY, DEFAULT_MODEL_THRESHOLD, _now()),
+            )
+            self.store._conn.commit()
+            return int(cursor.lastrowid)
+
+    def _files(self, file_key):
+        return self.model_dir / f"{file_key}.ckpt", self.model_dir / f"{file_key}_prototype.npy"
+
+    def _file_status(self, file_key):
+        if not file_key:
+            return False, False, False
+        ckpt, proto = self._files(file_key)
+        ckpt_ok, proto_ok = ckpt.exists(), proto.exists()
+        return ckpt_ok and proto_ok, ckpt_ok, proto_ok
+
+    def default_model(self):
+        """공용 기본 모델(default) 정보와 파일 존재 여부."""
+        with self.store.lock:
+            row = self.store._conn.execute(
+                "SELECT * FROM ai_model WHERE file_key = ?", (DEFAULT_MODEL_KEY,)
+            ).fetchone()
+        if row is None:
+            self._ensure_default_model()
+            return self.default_model()
+        item = dict(row)
+        item["params"] = json.loads(item.get("params") or "{}")
+        file_ok, ckpt_ok, proto_ok = self._file_status(item["file_key"])
+        item["is_default"] = True
+        item["file_ok"] = file_ok
+        item["ckpt_ok"] = ckpt_ok
+        item["proto_ok"] = proto_ok
+        item["model_dir"] = str(self.model_dir)
+        return item
+
+    # ---------------- AI 서버 / 실시간 자동 추론 설정 ----------------
+    def ai_status(self):
+        """AI 서버가 떠 있는지(OpenAPI 문서가 열리는지)만 본다."""
+        try:
+            with urllib.request.urlopen(self.ai_url.rstrip("/") + "/openapi.json", timeout=3) as response:
+                ok = response.status == 200
+        except Exception as exc:
+            return {"ok": False, "url": self.ai_url, "model_dir": str(self.model_dir),
+                    "error": str(getattr(exc, "reason", exc))}
+        return {"ok": ok, "url": self.ai_url, "model_dir": str(self.model_dir)}
+
+    def auto_infer_config(self):
+        """실시간 자동 추론 전역 ON/OFF (기본 켜짐)."""
+        saved = self.store.get_setting(AUTO_INFER_SETTING_KEY)
+        enabled = True if not isinstance(saved, dict) else bool(saved.get("enabled", True))
+        return {
+            "enabled": enabled,
+            "worker_alive": bool(self._worker and self._worker.is_alive()),
+            "queue_size": self._queue.qsize(),
+        }
+
+    def set_auto_infer(self, enabled):
+        """실시간 자동 추론 전역 ON/OFF 저장."""
+        value = {"enabled": bool(enabled)}
+        self.store.save_setting(AUTO_INFER_SETTING_KEY, value)
+        return self.auto_infer_config()
+
+    def set_active_model(self, mac, model_id):
+        """센서(MAC)에 실시간 자동 추론으로 쓸 모델을 지정한다.
+
+        - None / "" / "default" / 기본 모델 id → NULL(기본 모델 default 사용)
+        - 0 / "0" / "off" → 0(이 센서는 실시간 자동 추론 끄기)
+        - 그 외 정수 → 해당 센서의 ready 모델 id
+        """
+        mac = str(mac or "").strip()
+        if not mac:
+            raise ValueError("MAC이 필요합니다")
+        info = self.store.device_infer_info(mac)
+        if info is None:
+            raise ValueError("등록되지 않은 MAC입니다")
+        if not str(info.get("display_name") or "").strip():
+            raise ValueError("이름이 등록된 센서만 적용 모델을 지정할 수 있습니다")
+
+        raw = "" if model_id is None else str(model_id).strip().lower()
+        if raw in ("", "default"):
+            default = self.default_model()
+            self.store.set_device_active_model(mac, None)
+            return {"mac": mac, "active_model_id": None, "mode": "default", "model_name": default["name"]}
+        if raw in ("0", "off", "none"):
+            self.store.set_device_active_model(mac, 0)
+            return {"mac": mac, "active_model_id": 0, "mode": "off", "model_name": "사용 안 함"}
+
+        try:
+            mid = int(raw)
+        except ValueError:
+            raise ValueError("잘못된 모델 ID입니다") from None
+        model = self._model(mid)
+        if model["file_key"] == DEFAULT_MODEL_KEY:
+            self.store.set_device_active_model(mac, None)
+            return {"mac": mac, "active_model_id": None, "mode": "default", "model_name": model["name"]}
+        if model["mac"] != mac:
+            raise ValueError(f"모델 '{model['name']}'은(는) 다른 센서({model['mac']})의 모델입니다")
+        if model["status"] != "ready":
+            raise ValueError(f"모델 '{model['name']}'은(는) 사용할 수 없는 상태입니다({model['status']})")
+        self.store.set_device_active_model(mac, model["id"])
+        return {"mac": mac, "active_model_id": model["id"], "mode": "custom", "model_name": model["name"]}
+
+    def resolve_active_model(self, mac):
+        """실시간 패킷이 들어왔을 때 이 MAC에 적용할 모델 row를 결정한다.
+
+        이름이 없는 MAC(미등록/이상 MAC)과 추론 끄기(0)는 (None, 사유)를 돌려준다.
+        """
+        info = self.store.device_infer_info(mac)
+        if info is None or not str(info.get("display_name") or "").strip():
+            return None, "unregistered"
+        active_id = info.get("active_model_id")
+        if active_id == 0:
+            return None, "disabled"
+        if active_id is None:
+            return self.default_model(), "default"
+        try:
+            model = self._model(active_id)
+        except ValueError:
+            return None, "missing_model"
+        if model["status"] != "ready":
+            return None, "not_ready"
+        return model, "custom"
+
+    # ---------------- 실시간 자동 추론 워커 ----------------
+    def _emit_log(self, text):
+        if self._log_fn:
+            try:
+                self._log_fn(text)
+            except Exception:
+                pass
+
+    def _emit_error_throttled(self, key, text):
+        now = time.monotonic()
+        last = self._last_error_log.get(key, 0.0)
+        if now - last >= AUTO_INFER_ERROR_LOG_INTERVAL_S:
+            self._last_error_log[key] = now
+            self._emit_log(text)
+
+    def start_worker(self, log_fn=None):
+        """백그라운드 실시간 추론 워커 스레드를 시작한다(중복 호출 안전)."""
+        if log_fn is not None:
+            self._log_fn = log_fn
+        if self._worker is not None and self._worker.is_alive():
+            return
+        self._stop_event.clear()
+        self._worker = threading.Thread(target=self._worker_loop, name="auto-infer", daemon=True)
+        self._worker.start()
+
+    def stop_worker(self, timeout=2.0):
+        """테스트/종료용 워커 중지."""
+        self._stop_event.set()
+        try:
+            self._queue.put_nowait(None)
+        except queue.Full:
+            pass
+        if self._worker is not None:
+            self._worker.join(timeout=timeout)
+            self._worker = None
+
+    def enqueue(self, packet_id, mac):
+        """수신 패킷을 자동 추론 큐에 넣는다(수신 스레드를 절대 막지 않음)."""
+        if not packet_id or not mac:
+            return False
+        try:
+            self._queue.put_nowait((int(packet_id), str(mac)))
+            return True
+        except queue.Full:
+            self._emit_error_throttled("queue_full", f"{mac} 자동 추론 대기열이 가득 차 패킷 {packet_id}을(를) 건너뜁니다")
+            return False
+
+    def process_one_auto_infer(self, packet_id, mac):
+        """큐에서 꺼낸 패킷 1건의 자동 추론을 수행한다(테스트에서도 직접 호출 가능)."""
+        if not self.auto_infer_config()["enabled"]:
+            return None
+        model, reason = self.resolve_active_model(mac)
+        if model is None:
+            return None
+        file_key = model["file_key"]
+        file_ok, _ckpt_ok, _proto_ok = self._file_status(file_key)
+        warn_key = (mac, file_key)
+        if not file_ok:
+            if warn_key not in self._warned_missing:
+                self._warned_missing.add(warn_key)
+                self._emit_log(
+                    f"{mac} 자동 추론 건너뜀: 모델 파일 없음 ({file_key}.ckpt, {file_key}_prototype.npy → {self.model_dir})"
+                )
+            return None
+        self._warned_missing.discard(warn_key)
+        try:
+            result = self.infer(model["id"], packet_id)
+        except Exception as exc:
+            self._emit_error_throttled(("infer_err", file_key), f"{mac} 자동 추론 실패({model['name']}): {exc}")
+            return None
+        th = "-" if result["threshold"] is None else f"{float(result['threshold']):.4f}"
+        verdict = "이상" if result["anomaly"] else "정상"
+        self._emit_log(f"{mac} 자동 추론 [{result['model_name']}] 점수 {result['score']:.4f} / 임계치 {th} → {verdict}")
+        return result
+
+    def _worker_loop(self):
+        while not self._stop_event.is_set():
+            try:
+                job = self._queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if job is None:
+                self._queue.task_done()
+                break
+            try:
+                packet_id, mac = job
+                self.process_one_auto_infer(packet_id, mac)
+            except Exception as exc:
+                self._emit_error_throttled("worker_exc", f"자동 추론 워커 오류: {exc}")
+            finally:
+                self._queue.task_done()
+
+    # ---------------- 수신 데이터 ----------------
+    def packets(self, mac, start="", end="", analyzed="", anomaly="", score_min=None, score_max=None, page=1, size=10):
+        """초음파 패킷 목록(최신순)과 그 패킷의 마지막 추론 결과. 화면 '수신 목록' 한 페이지."""
+        if not mac:
+            return {"total": 0, "page": 1, "size": size, "rows": []}
+        where = ["p.mac = ?", "p.sensor_type = 'ULTRASONIC'"]
+        args = [mac]
+        if start:
+            where.append("p.received_at >= ?")
+            args.append(start)
+        if end:
+            where.append("p.received_at <= ?")
+            args.append(end + (":59.999" if len(end) == 16 else ""))
+        if analyzed == "Y":
+            where.append("i.id IS NOT NULL")
+        elif analyzed == "N":
+            where.append("i.id IS NULL")
+        if anomaly in ("Y", "N"):
+            where.append("i.anomaly = ?")
+            args.append(1 if anomaly == "Y" else 0)
+        if score_min not in (None, ""):
+            where.append("i.score >= ?")
+            args.append(float(score_min))
+        if score_max not in (None, ""):
+            where.append("i.score <= ?")
+            args.append(float(score_max))
+        base = f"""
+            FROM packet p
+            LEFT JOIN ai_infer i ON i.id = (SELECT MAX(id) FROM ai_infer WHERE packet_id = p.id)
+            LEFT JOIN ai_model m ON m.id = i.model_id
+            WHERE {' AND '.join(where)}
+        """
+        size = max(1, min(int(size or 10), 100))
+        with self.store.lock:
+            total = self.store._conn.execute(f"SELECT COUNT(*) {base}", args).fetchone()[0]
+            pages = max(1, -(-total // size))
+            page = max(1, min(int(page or 1), pages))
+            rows = self.store._conn.execute(
+                f"""SELECT p.id, p.received_at, i.score, i.threshold, i.anomaly, i.created_at AS infer_at,
+                           m.name AS model_name {base}
+                    ORDER BY p.received_at DESC, p.id DESC LIMIT ? OFFSET ?""",
+                args + [size, (page - 1) * size],
+            ).fetchall()
+        return {"total": total, "page": page, "pages": pages, "size": size, "rows": [dict(r) for r in rows]}
+
+    def _packet_row(self, packet_id):
+        with self.store.lock:
+            row = self.store._conn.execute(
+                "SELECT id, mac, received_at, sensor_type, sensor_data_hex FROM packet WHERE id = ?", (int(packet_id),)
+            ).fetchone()
+        if row is None:
+            raise ValueError(f"패킷 {packet_id}이(가) 없습니다")
+        if row["sensor_type"] != "ULTRASONIC":
+            raise ValueError(f"패킷 {packet_id}은(는) 초음파가 아닙니다")
+        return row
+
+    @staticmethod
+    def _spectrum(row):
+        freq, amp, start_khz, step_hz = gen.decode_ultrasonic_spectrum({"sensorData": row["sensor_data_hex"]})
+        return np.asarray(freq, dtype=np.float64), np.asarray(amp, dtype=np.float64), start_khz, step_hz
+
+    def packet(self, packet_id):
+        """한 패킷의 스펙트럼(원본 M)과 추정 dB SPL, 그 패킷의 추론 기록."""
+        row = self._packet_row(packet_id)
+        freq, amp, start_khz, step_hz = self._spectrum(row)
+        config = ultrasonic_db.load(self.store)
+        level = ultrasonic_db.to_db_spl(freq, amp, config)
+        clean = lambda values: [None if not np.isfinite(v) else round(float(v), 6) for v in values]
+        with self.store.lock:
+            history = self.store._conn.execute(
+                """SELECT i.id, i.score, i.threshold, i.anomaly, i.created_at, m.name AS model_name
+                   FROM ai_infer i JOIN ai_model m ON m.id = i.model_id
+                   WHERE i.packet_id = ? ORDER BY i.id DESC LIMIT 20""",
+                (row["id"],),
+            ).fetchall()
+        return {
+            "id": row["id"], "mac": row["mac"], "received_at": row["received_at"],
+            "freq_khz": clean(freq), "magnitude": clean(amp), "db_spl": clean(level),
+            "db_label": ultrasonic_db.UNIT_LABEL, "db_formula": ultrasonic_db.describe(config),
+            "info": f"시작 {start_khz} kHz / 간격 {step_hz} Hz / {amp.size} bins",
+            "history": [dict(h) for h in history],
+        }
+
+    def _signal_text(self, row):
+        _freq, amp, _s, _t = self._spectrum(row)
+        return "|".join(format(float(v), ".9g") for v in amp)
+
+    # ---------------- 모델 ----------------
+    def models(self, mac=""):
+        """모델 목록. mac을 주면 그 센서의 모델 + 공용 기본 모델(default)과 현재 적용 여부(is_active)를 함께 돌려준다."""
+        mac = str(mac or "").strip()
+        active_id = None
+        if mac:
+            info = self.store.device_infer_info(mac)
+            active_id = None if info is None else info.get("active_model_id")
+            sql = """SELECT m.*,
+                            CASE WHEN m.file_key = ? THEN
+                                (SELECT COUNT(*) FROM ai_infer i JOIN packet p ON p.id = i.packet_id
+                                 WHERE i.model_id = m.id AND p.mac = ?)
+                            ELSE
+                                (SELECT COUNT(*) FROM ai_infer i WHERE i.model_id = m.id)
+                            END AS infer_count
+                     FROM ai_model m
+                     WHERE m.mac = ? OR m.file_key = ?
+                     ORDER BY CASE WHEN m.file_key = ? THEN 0 ELSE 1 END, m.id DESC"""
+            args = [DEFAULT_MODEL_KEY, mac, mac, DEFAULT_MODEL_KEY, DEFAULT_MODEL_KEY]
+        else:
+            sql = """SELECT m.*, (SELECT COUNT(*) FROM ai_infer i WHERE i.model_id = m.id) AS infer_count
+                     FROM ai_model m
+                     ORDER BY CASE WHEN m.file_key = ? THEN 0 ELSE 1 END, m.id DESC"""
+            args = [DEFAULT_MODEL_KEY]
+        with self.store.lock:
+            rows = [dict(r) for r in self.store._conn.execute(sql, args).fetchall()]
+        for row in rows:
+            row["params"] = json.loads(row.get("params") or "{}")
+            is_default = row.get("file_key") == DEFAULT_MODEL_KEY
+            file_ok, ckpt_ok, proto_ok = self._file_status(row.get("file_key"))
+            row["is_default"] = is_default
+            row["file_ok"] = file_ok
+            row["ckpt_ok"] = ckpt_ok
+            row["proto_ok"] = proto_ok
+            if mac:
+                if active_id == 0:
+                    row["is_active"] = False
+                elif active_id is None:
+                    row["is_active"] = is_default
+                else:
+                    row["is_active"] = row["id"] == active_id
+            else:
+                row["is_active"] = False
+        return rows
+
+    def _model(self, model_id):
+        with self.store.lock:
+            row = self.store._conn.execute("SELECT * FROM ai_model WHERE id = ?", (int(model_id),)).fetchone()
+        if row is None:
+            raise ValueError(f"모델 {model_id}이(가) 없습니다")
+        return dict(row)
+
+    def train(self, body):
+        """고른 패킷으로 모델을 만든다(AI 서버 /update). 끝날 때까지 기다린다(데이터·반복 수에 따라 수십 초~수 분)."""
+        name = str(body.get("name") or "").strip()
+        if not name:
+            raise ValueError("모델명을 입력하세요")
+        if len(name) > 60:
+            raise ValueError("모델명은 60자 이하로 입력하세요")
+        mac = str(body.get("mac") or "").strip()
+        if not mac:
+            raise ValueError("센서를 선택하세요")
+        ids = sorted({int(x) for x in body.get("packet_ids") or []})
+        if not ids:
+            raise ValueError("학습에 쓸 수신 데이터를 체크하세요")
+        if len(ids) > MAX_TRAIN_PACKETS:
+            raise ValueError(f"학습 데이터는 {MAX_TRAIN_PACKETS}건까지입니다")
+        try:
+            lr = float(body.get("lr", DEFAULT_PARAMS["lr"]))
+        except (TypeError, ValueError):
+            raise ValueError("학습률은 숫자여야 합니다") from None
+        if not 0 < lr < 1:
+            raise ValueError("학습률은 0과 1 사이여야 합니다")
+        params = {
+            "model_type": "CNN",
+            "lr": lr,
+            "support": _int(body.get("support", 5), "Support", 1, 100),
+            "query": _int(body.get("query", 8), "Query", 1, 100),
+            "filters": _int(body.get("filters", 20), "필터", 1, 256),
+            "epochs": _int(body.get("epochs", 20), "반복", 1, 1000),
+        }
+        rows = [self._packet_row(i) for i in ids]
+        other = [r["id"] for r in rows if r["mac"] != mac]
+        if other:
+            raise ValueError(f"다른 센서의 데이터가 섞여 있습니다(패킷 {other[:5]})")
+        signals = [self._signal_text(r) for r in rows]
+
+        with self.store.lock:
+            if self.store._conn.execute("SELECT 1 FROM ai_model WHERE name = ?", (name,)).fetchone():
+                raise ValueError(f"같은 이름의 모델이 있습니다: {name}")
+            cursor = self.store._conn.execute(
+                "INSERT INTO ai_model(name, mac, model_type, params, sample_count, status, created_at) VALUES (?,?,?,?,?,?,?)",
+                (name, mac, "CNN", json.dumps(params), len(ids), "training", _now()),
+            )
+            model_id = int(cursor.lastrowid)
+            file_key = f"model_{model_id}"
+            self.store._conn.execute("UPDATE ai_model SET file_key = ? WHERE id = ?", (file_key, model_id))
+            self.store._conn.executemany(
+                "INSERT INTO ai_model_packet(model_id, packet_id) VALUES (?, ?)", [(model_id, i) for i in ids]
+            )
+            self.store._conn.commit()
+
+        self.model_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            result = _post_ai("/update", {
+                "location": file_key, "sensorData": signals, "saveUrl": self.ai_model_dir,
+                "nFilters": params["filters"], "nSupport": params["support"], "nQuery": params["query"],
+                "lr": params["lr"], "epochs": params["epochs"],
+            }, TRAIN_TIMEOUT_S, ai_url=self.ai_url)
+        except Exception as exc:
+            with self.store.lock:
+                self.store._conn.execute(
+                    "UPDATE ai_model SET status = 'failed', error = ? WHERE id = ?", (str(exc)[:500], model_id)
+                )
+                self.store._conn.commit()
+            raise
+        threshold = float(result.get("max"))
+        with self.store.lock:
+            self.store._conn.execute(
+                """UPDATE ai_model SET status = 'ready', error = '', score_min = ?, score_max = ?, score_mean = ?,
+                   threshold = ?, trained_at = ? WHERE id = ?""",
+                (float(result.get("min")), threshold, float(result.get("mean")), threshold, _now(), model_id),
+            )
+            self.store._conn.commit()
+        return self._model(model_id)
+
+    def set_threshold(self, model_id, value):
+        try:
+            threshold = float(value)
+        except (TypeError, ValueError):
+            raise ValueError("임계치는 숫자여야 합니다") from None
+        if not np.isfinite(threshold) or threshold < 0:
+            raise ValueError("임계치는 0 이상이어야 합니다")
+        self._model(model_id)
+        with self.store.lock:
+            self.store._conn.execute("UPDATE ai_model SET threshold = ? WHERE id = ?", (threshold, int(model_id)))
+            self.store._conn.commit()
+        return self._model(model_id)
+
+    def delete(self, model_id):
+        """모델 줄·학습 데이터 목록·추론 기록과 모델 파일을 지운다. 기본 모델(default)은 삭제 불가."""
+        model = self._model(model_id)
+        if model.get("file_key") == DEFAULT_MODEL_KEY:
+            raise ValueError("기본 모델(default)은 삭제할 수 없습니다")
+        with self.store.lock:
+            # 이 모델을 실시간 적용 중이던 센서는 기본 모델(NULL)로 되돌린다.
+            self.store._conn.execute("UPDATE device SET active_model_id = NULL WHERE active_model_id = ?", (model["id"],))
+            self.store._conn.execute("DELETE FROM ai_infer WHERE model_id = ?", (model["id"],))
+            self.store._conn.execute("DELETE FROM ai_model_packet WHERE model_id = ?", (model["id"],))
+            self.store._conn.execute("DELETE FROM ai_model WHERE id = ?", (model["id"],))
+            self.store._conn.commit()
+        if model.get("file_key"):
+            for path in self._files(model["file_key"]):
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
+        return {"deleted": model["id"], "name": model["name"]}
+
+    def infer(self, model_id, packet_id):
+        """패킷 하나를 모델 하나로 추론한다(AI 서버 /infer). 점수 ≥ 임계치면 이상."""
+        model = self._model(model_id)
+        if model["status"] != "ready":
+            raise ValueError(f"모델 '{model['name']}'은(는) 사용할 수 없는 상태입니다({model['status']})")
+        ckpt, proto = self._files(model["file_key"])
+        # AI 서버는 모델 파일이 없으면 default.ckpt로 대신 추론한다. 엉뚱한 모델로 판정하지 않도록 여기서 막는다.
+        if not ckpt.exists() or not proto.exists():
+            if model["file_key"] == DEFAULT_MODEL_KEY:
+                raise ValueError(
+                    f"기본 모델 파일이 없습니다: {ckpt.name}, {proto.name} 파일을 {self.model_dir} 폴더에 두세요"
+                )
+            raise ValueError(f"모델 파일이 없습니다: {ckpt.name}. 모델을 다시 만드세요")
+        row = self._packet_row(packet_id)
+        result = _post_ai("/infer", {"location": model["file_key"], "sensorData": self._signal_text(row),
+                                     "url": self.ai_model_dir}, INFER_TIMEOUT_S, ai_url=self.ai_url)
+        score = float(result["score"])
+        threshold = model["threshold"]
+        anomaly = 1 if threshold is not None and score >= float(threshold) else 0
+        with self.store.lock:
+            cursor = self.store._conn.execute(
+                "INSERT INTO ai_infer(packet_id, model_id, score, threshold, anomaly, created_at) VALUES (?,?,?,?,?,?)",
+                (row["id"], model["id"], score, threshold, anomaly, _now()),
+            )
+            self.store._conn.commit()
+        return {"id": int(cursor.lastrowid), "packet_id": row["id"], "received_at": row["received_at"],
+                "model_id": model["id"], "model_name": model["name"], "score": score,
+                "threshold": threshold, "anomaly": anomaly}
+
+    def history(self, model_id, limit=100, mac=""):
+        """모델 하나의 추론 기록(최신순). mac을 주면 그 센서의 패킷만."""
+        model = self._model(model_id)
+        mac = str(mac or "").strip()
+        where = ["i.model_id = ?"]
+        args = [model["id"]]
+        if mac:
+            where.append("p.mac = ?")
+            args.append(mac)
+        with self.store.lock:
+            rows = self.store._conn.execute(
+                f"""SELECT i.id, i.packet_id, p.mac, p.received_at, i.score, i.threshold, i.anomaly, i.created_at
+                    FROM ai_infer i LEFT JOIN packet p ON p.id = i.packet_id
+                    WHERE {' AND '.join(where)} ORDER BY i.id DESC LIMIT ?""",
+                args + [max(1, min(int(limit), 500))],
+            ).fetchall()
+        return {"model": {"id": model["id"], "name": model["name"]}, "rows": [dict(r) for r in rows]}

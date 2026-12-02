@@ -10,70 +10,113 @@
             document.documentElement.setAttribute("data-theme", theme);
         })();
     </script>
-    <link rel="stylesheet" href="/static/style.css?v=32" />
+    <link rel="stylesheet" href="/static/style.css?v=35" />
     <link rel="stylesheet" href="/static/theme.css?v=14" />
+    <!--
+      초음파 진단모델(/model, 2026-12-01 화면 시안 → 2026-12-02 서버 연결).
+      - 수신 데이터 조회: 센서·기간·분석여부·이상여부·점수로 초음파 패킷을 찾는다(/api/model/packets).
+      - 줄을 누르면 그 패킷의 FFT 크기 M(센서 원본)과 추정 dB SPL을 그린다(/api/model/packet/{id}). 누른 줄이 '추론 대상'.
+      - 체크한 줄(페이지를 넘겨도 유지)로 모델 생성(/api/model/train → AI 서버 /update).
+      - 모델 목록에서 모델 하나를 고르고 '추론'을 누르면 추론 대상 패킷 하나를 추론(/api/model/infer → AI 서버 /infer).
+        점수 ≥ 임계치면 이상. 임계치 기본값 = 학습 데이터 점수 최댓값(LDMS와 같음), 목록에서 바꿀 수 있다.
+      - 스크립트: static/model.js. 서버: src/model_service.py, src/routes/model.py.
+    -->
     <style>
         /* 페이지 전용 스타일: 공통 CSS는 변경하지 않는다. */
         .diagnosis { padding: 12px 18px 20px; }
-        .diagnosis h1 { font-size: 21px; margin: 0 0 12px; }
+        .diagnosis h1 { font-size: 21px; margin: 0 0 12px; display: flex; align-items: center; gap: 10px; }
         .diagnosis .card { margin: 0; min-width: 0; padding: 10px 12px 12px; }
         .diagnosis .card h2 { font-size: 16px; margin: 0 0 8px; }
-        .diagnosis-layout { display: grid; grid-template-columns: minmax(490px, 35fr) minmax(0, 65fr); gap: 10px; align-items: stretch; }
+        .diagnosis-layout { display: grid; grid-template-columns: minmax(470px, 35fr) minmax(0, 65fr); gap: 10px; align-items: stretch; }
         .diagnosis-left, .diagnosis-right { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
         .diagnosis input, .diagnosis select, .diagnosis button { height: 34px; }
-        .diagnosis input:not([type="checkbox"]), .diagnosis select { min-width: 0; width: 100%; padding: 0 7px; }
+        .diagnosis input:not([type="checkbox"]):not([type="radio"]), .diagnosis select { min-width: 0; width: 100%; padding: 0 7px; }
         .diagnosis label { font-size: 12px; white-space: nowrap; }
-        /* 조회부: 4개 행 전체에서 동일한 1:2:1:2 열을 공유한다. */
         .search-grid { display: grid; grid-template-columns: minmax(76px, 1fr) minmax(0, 2fr) minmax(60px, 1fr) minmax(0, 2fr); gap: 6px 8px; align-items: center; }
         .search-grid .range-separator { text-align: center; }
         .search-grid input[type="datetime-local"] { font-size: 12px; padding: 0 4px; }
-        .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+        .actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 8px; }
+        .actions .grow { flex: 1; font-size: 12px; color: #5d6e80; }
         .actions button { min-width: 76px; }
-        /* 모델 설정: 동일한 너비의 세 열, 각각 두 줄. */
         .model-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
         .model-col { display: grid; grid-template-rows: repeat(2, 34px); gap: 6px; min-width: 0; align-items: center; }
         .model-col + .model-col { border-left: 1px solid #d5dee8; padding-left: 12px; }
         .model-field { display: grid; grid-template-columns: 62px minmax(0, 1fr); align-items: center; gap: 6px; min-width: 0; }
         .model-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; align-items: center; }
         .model-pair .model-field { grid-template-columns: auto minmax(0, 1fr); }
-        .window-field { grid-template-columns: 92px minmax(0, 1fr); }
         .selected-info { margin: 0 0 10px; color: #5d6e80; font-size: 12px; }
-        /* 수신 목록은 좌측의 남는 높이를 채우고 내부에서 스크롤한다. */
         .reception-card { flex: 1; display: flex; flex-direction: column; }
         .section-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+        .section-head .spacer { flex: 1; }
         .diagnosis .section-head h2 { margin: 0; }
         .table-wrap { border: 1px solid #d5dee8; border-radius: 7px; overflow: auto; }
-        .reception-card .table-wrap { max-height: 440px; }
         .diagnosis table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12px; font-variant-numeric: tabular-nums; }
-        .diagnosis th, .diagnosis td { padding: 7px 4px; text-align: center; border-bottom: 1px solid #dce5ee; border-right: 1px solid #dce5ee; white-space: nowrap; }
+        .diagnosis th, .diagnosis td { padding: 7px 4px; text-align: center; border-bottom: 1px solid #dce5ee; border-right: 1px solid #dce5ee; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         .diagnosis th:last-child, .diagnosis td:last-child { border-right: 0; }
         .diagnosis tbody tr:last-child td { border-bottom: 0; }
         .diagnosis th { background: #e5ebf2; color: #1e3348; position: sticky; top: 0; z-index: 1; }
         .diagnosis td { background: #fff; }
         .diagnosis tbody tr[data-id] { cursor: pointer; }
-        .diagnosis tbody tr[data-id]:hover td, .diagnosis tbody tr.selected td { background: #d8e9fa; }
+        .diagnosis tbody tr[data-id]:hover td { background: #eef5fc; }
+        .diagnosis tbody tr.active td { background: #d8e9fa; }
         .diagnosis td.abnormal { color: #dc2626; font-weight: 700; }
-        .diagnosis td.empty { padding: 16px 6px; color: #64748b; }
-        .pagination { display: flex; gap: 4px; margin-top: 8px; }
+        .diagnosis td.empty { padding: 16px 6px; color: #64748b; white-space: normal; }
+        .diagnosis td input.threshold { height: 26px; width: 80px; text-align: right; }
+        .pagination { display: flex; gap: 4px; margin-top: 8px; flex-wrap: wrap; }
         .pagination button { height: 28px; min-width: 30px; padding: 0 7px; }
+        .graph-card { display: flex; flex-direction: column; gap: 6px; }
+        .graph-card .chart-card h2 { font-size: 14px; margin: 4px 0 2px; }
+        .graph-card .graph-help { margin: 0; }
+        .axis-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+        .axis-row label { display: flex; align-items: center; gap: 4px; }
+        .axis-row select { width: 120px; }
+        .axis-row input:not([type="checkbox"]) { width: 82px !important; }
+        .axis-row button { height: 30px; padding: 0 10px; }
+        .diagnosis .axis-row input, .diagnosis .axis-row select { height: 30px; }
         .chart-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
         .diagnosis .chart-toolbar h2 { margin: 0; }
-        .chart-tools { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-        .chart-tools label { flex-direction: row; align-items: center; gap: 4px; }
-        .chart-tools input { max-width: 70px; }
-        .chart-tools select { width: 95px; }
-        .chart-tools button { height: 30px; padding: 0 10px; }
-        .diagnosis .plot { height: clamp(130px, 16vh, 210px); background: white; border-radius: 4px; }
-        .model-list .section-head button { height: 30px; }
-        .preview-note { color: #64748b; font-size: 11px; margin: 7px 0 0; text-align: right; }
+        .diagnosis .plot { height: clamp(220px, 30vh, 340px); background: white; border-radius: 4px; position: relative; }
+        .chart-note { color: #64748b; font-size: 11px; margin: 4px 0 0; }
+        .db-settings { margin-top: 6px; font-size: 12px; border: 1px solid #d5dee8; border-radius: 7px; padding: 6px 10px 8px; }
+        .db-settings summary { cursor: pointer; color: #1f5f8f; font-size: 13px; }
+        .db-settings .db-grid { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 6px 8px; align-items: start; margin-top: 6px; }
+        .db-settings .db-label { font-size: 12px; padding-top: 6px; }
+        .corr-box { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+        .corr-add { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+        .corr-add label { display: flex; align-items: center; gap: 4px; }
+        .diagnosis .corr-add input { width: 90px !important; height: 28px; }
+        .diagnosis .corr-add button { height: 28px; }
+        .corr-add #corrAdd { min-width: 34px; font-size: 17px; font-weight: 700; padding: 0 8px; }
+        .corr-table { max-width: 360px; }
+        .diagnosis .corr-table td, .diagnosis .corr-table th { padding: 3px 6px; }
+        .diagnosis .corr-table input { height: 24px; width: 90px; text-align: right; }
+        .diagnosis .corr-table button { height: 24px; min-width: 0; padding: 0 8px; }
+        .corr-table td.empty { color: #64748b; }
+        #ultraDbNote[data-tone="bad"] { color: #dc2626; }
+        #ultraDbNote[data-tone="ok"] { color: #15803d; }
+        #ultraDbNote[data-tone="warn"] { color: #b45309; }
+        .db-settings .db-actions { display: flex; gap: 6px; flex-wrap: wrap; grid-column: 1 / -1; }
+        .db-settings .db-actions button { height: 28px; }
+        .ai-chip { font-size: 12px; font-weight: 400; padding: 2px 8px; border-radius: 10px; background: #e2e8f0; color: #475569; }
+        .ai-chip[data-ok="1"] { background: #dcfce7; color: #166534; }
+        .ai-chip[data-ok="0"] { background: #fee2e2; color: #991b1b; }
+        .active-badge { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 8px; background: #dcfce7; color: #166534; }
+        .default-tag { display: inline-block; font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 6px; background: #e0f2fe; color: #0369a1; margin-right: 4px; }
+        .result-line { font-size: 13px; margin: 8px 0 0; min-height: 18px; }
+        .result-line[data-tone="bad"] { color: #dc2626; font-weight: 700; }
+        .result-line[data-tone="ok"] { color: #15803d; font-weight: 700; }
+        .result-line[data-tone="busy"] { color: #1f5f8f; }
+        .history-wrap { margin-top: 8px; }
+        .history-wrap .table-wrap { max-height: 240px; }
+        .model-list .table-wrap { max-height: 300px; }
         html[data-theme="gray"] .diagnosis th { background: #dfe6ea; color: #2c3338; }
         html[data-theme="gray"] .diagnosis td { background: #eef3f6; }
-        html[data-theme="gray"] .diagnosis tr.selected td { background: #fbe9dc; }
+        html[data-theme="gray"] .diagnosis tr.active td { background: #fbe9dc; }
         html[data-theme="dark"] .diagnosis th { background: #333; color: #e6e6e6; }
         html[data-theme="dark"] .diagnosis td { background: #242424; }
-        html[data-theme="dark"] .diagnosis tr.selected td, html[data-theme="dark"] .diagnosis tr[data-id]:hover td { background: #3a3028; }
+        html[data-theme="dark"] .diagnosis tr.active td, html[data-theme="dark"] .diagnosis tr[data-id]:hover td { background: #3a3028; }
         html[data-theme="dark"] .diagnosis :is(th,td,.table-wrap,.model-col) { border-color: #444; }
-        html[data-theme="dark"] .diagnosis .selected-info, html[data-theme="dark"] .diagnosis .preview-note { color: #b5b5b5; }
+        html[data-theme="dark"] .diagnosis :is(.selected-info, .chart-note, .actions .grow) { color: #b5b5b5; }
         html[data-theme="dark"] .diagnosis td.abnormal { color: #ff8a8a; }
         html[data-theme="gray"] .diagnosis .plot { background: #111418; }
         html[data-theme="dark"] .diagnosis .plot { background: #070707; }
@@ -88,15 +131,12 @@
     <nav>
         <a href="/">센서 현황</a>
         <a href="/receiver">센서 수신 모니터</a>
-        <a href="/generator">데이터 분석 CSV</a>
-        <a href="/studio">센서 데이터 분석</a>
-        <a href="/dashboard">통계</a>
-        <a href="/diagnosis" class="active">진단모델</a>
+        <a href="/model" class="active">진단모델</a>
         <a href="/settings">설정</a>
     </nav>
 </header>
 <main class="diagnosis">
-    <h1>초음파 진단모델 관리</h1>
+    <h1>초음파 진단모델 관리 <span class="ai-chip" id="aiStatus">AI 서버 확인 중…</span></h1>
     <div class="diagnosis-layout">
         <div class="diagnosis-left">
             <section class="card">
@@ -104,138 +144,149 @@
                 <form id="searchForm">
                     <div class="search-grid">
                         <label for="sensor">센서</label>
-                        <select id="sensor">
-                            <option value="">센서를 선택하세요</option>
-                        </select>
-                        <label for="sensorType">종류</label>
-                        <select id="sensorType"><option>ULTRASONIC</option></select>
+                        <select id="sensor"><option value="">센서를 선택하세요</option></select>
+                        <label>종류</label>
+                        <select disabled><option>ULTRASONIC</option></select>
                         <label for="startDate">기간</label>
-                        <input type="datetime-local" id="startDate" value="2026-11-29T00:00" />
+                        <input type="datetime-local" id="startDate" />
                         <span class="range-separator">~</span>
-                        <input type="datetime-local" id="endDate" aria-label="종료 일시" value="2026-11-30T23:59" />
+                        <input type="datetime-local" id="endDate" aria-label="종료 일시" />
                         <label for="analysisYn">분석여부</label>
                         <select id="analysisYn"><option value="">전체</option><option>Y</option><option>N</option></select>
                         <label for="anomalyYn">이상여부</label>
                         <select id="anomalyYn"><option value="">전체</option><option>Y</option><option>N</option></select>
-                        <label for="probMin">이상확률(%)</label>
-                        <input type="number" id="probMin" value="0" step="0.01" min="0" />
+                        <label for="scoreMin">점수</label>
+                        <input type="number" id="scoreMin" step="0.0001" min="0" placeholder="최소" />
                         <span class="range-separator">~</span>
-                        <input type="number" id="probMax" aria-label="이상확률 최댓값" value="100" step="0.01" min="0" />
+                        <input type="number" id="scoreMax" step="0.0001" min="0" placeholder="최대" aria-label="점수 최댓값" />
                     </div>
                     <div class="actions"><button type="submit">검색</button><button type="reset" class="secondary">초기화</button></div>
                 </form>
             </section>
             <section class="card reception-card">
-                <div class="section-head"><h2>수신 목록</h2><span id="recordCount" class="hint" style="margin:0">총 0건</span></div>
+                <div class="section-head">
+                    <h2>수신 목록</h2><span id="recordCount" class="hint" style="margin:0">총 0건</span>
+                    <span class="spacer"></span>
+                    <button type="button" class="secondary" id="clearChecked" style="height:28px">체크 해제</button>
+                </div>
                 <div class="table-wrap">
                     <table>
-                        <colgroup><col style="width:7%"><col style="width:33%"><col style="width:14%"><col style="width:10%"><col style="width:17%"><col style="width:19%"></colgroup>
-                        <thead><tr><th><input type="checkbox" id="selectAll" aria-label="현재 페이지 전체 선택" /></th><th>수신일시</th><th>분석여부</th><th>이상</th><th>이상(first)</th><th>이상확률(%)</th></tr></thead>
-                        <tbody id="receptionBody"></tbody>
+                        <colgroup><col style="width:8%"><col style="width:34%"><col style="width:12%"><col style="width:10%"><col style="width:18%"><col style="width:18%"></colgroup>
+                        <thead><tr><th><input type="checkbox" id="selectPage" aria-label="이 페이지 전체 체크" /></th><th>수신일시</th><th>분석</th><th>이상</th><th>점수</th><th>임계치</th></tr></thead>
+                        <tbody id="receptionBody"><tr><td colspan="6" class="empty">센서를 고르고 검색하세요.</td></tr></tbody>
                     </table>
                 </div>
                 <div id="receptionPages" class="pagination"></div>
+                <p class="chart-note">줄을 누르면 오른쪽에 그래프를 그리고 그 데이터가 <b>추론 대상</b>이 됩니다. 체크한 데이터(페이지를 넘겨도 유지)로 모델을 만듭니다.</p>
             </section>
         </div>
         <div class="diagnosis-right">
             <section class="card">
-                <h2>모델 생성 및 추론</h2>
-                <p class="selected-info" id="selectedInfo">선택 데이터 0건 | 초음파 센서 01 (ULTRASONIC)</p>
+                <h2>모델 생성</h2>
+                <p class="selected-info" id="selectedInfo">학습 데이터 0건 체크 | 센서 -</p>
                 <div class="model-grid">
                     <div class="model-col">
                         <div class="model-field"><label for="modelType">모델</label><select id="modelType"><option>CNN</option></select></div>
                         <div class="model-field"><label for="learningRate">학습률</label><input id="learningRate" type="number" value="0.00005" step="0.00001" min="0" /></div>
                     </div>
                     <div class="model-col">
-                        <div class="model-field"><label for="modelName">모델명</label><input id="modelName" placeholder="모델명을 입력하세요." /></div>
+                        <div class="model-field"><label for="modelName">모델명</label><input id="modelName" maxlength="60" placeholder="모델명을 입력하세요." /></div>
                         <div class="model-pair"><div class="model-field"><label for="support">Support</label><input id="support" type="number" value="5" min="1" /></div><div class="model-field"><label for="query">Query</label><input id="query" type="number" value="8" min="1" /></div></div>
                     </div>
                     <div class="model-col">
-                        <div class="model-pair"><div class="model-field"><label for="filter">필터</label><input id="filter" type="number" value="20" min="1" /></div><div class="model-field"><label for="epochs">반복</label><input id="epochs" type="number" value="50" min="1" /></div></div>
-                        <div class="model-field window-field"><label for="modelWindow">모델 Window</label><select id="modelWindow"><option>Hann</option><option>Hamming</option><option>Blackman</option><option>Rectangular</option></select></div>
+                        <div class="model-pair"><div class="model-field"><label for="filter">필터</label><input id="filter" type="number" value="20" min="1" /></div><div class="model-field"><label for="epochs">반복</label><input id="epochs" type="number" value="20" min="1" /></div></div>
+                        <div class="model-field"><label>입력</label><span class="hint" style="margin:0">FFT 크기 M 320점(원본)</span></div>
                     </div>
                 </div>
-                <div class="actions"><button class="go" id="trainButton">모델 생성</button><button id="inferButton">추론</button></div>
+                <div class="actions"><span class="grow" id="trainNote">반복이 많을수록 오래 걸립니다(기본 20회, 수십 초~수 분).</span><button class="go" id="trainButton" type="button">모델 생성</button></div>
+                <p class="result-line" id="trainResult"></p>
             </section>
-            <section class="card chart-card">
-                <div class="chart-toolbar"><h2>RAW 데이터</h2><div class="chart-tools"><label>최소<input id="rawMin" type="number" placeholder="Min" /></label><label>최대<input id="rawMax" type="number" placeholder="Max" /></label><button id="rawApply">적용</button><button id="rawReset" class="secondary">초기화</button></div></div>
-                <div class="plot"><canvas id="rawChart"></canvas></div>
-            </section>
-            <section class="card chart-card">
-                <div class="chart-toolbar"><h2>FFT 주파수 분석</h2><div class="chart-tools"><label>Window<select id="fftWindow"><option>Hann</option><option>Hamming</option><option>Blackman</option><option>Rectangular</option></select></label><label>Size<select id="fftSize"><option>8192</option><option>4096</option><option>2048</option></select></label><label>최소<input id="fftMin" type="number" placeholder="Min" /></label><label>최대<input id="fftMax" type="number" placeholder="Max" /></label><button id="fftApply">적용</button><button id="fftReset" class="secondary">초기화</button></div></div>
-                <div class="plot"><canvas id="fftChart"></canvas></div>
+            <!--
+              그래프(2026-12-02): 위 = FFT 크기 M(센서 원본), 아래 = 추정 dB SPL. 데이터 분석 화면과 같은 graph.js(GraphView)를 쓴다.
+              휠 X·Y 확대 · 왼쪽 버튼 누른 채 휠 X만 · 오른쪽 버튼 누른 채 휠 Y만 · 왼쪽 드래그 이동 · 왼쪽 클릭 값 고정(빈 곳 클릭 해제)
+              · 오른쪽 클릭 메뉴. 아래 줄의 '축 대상'으로 고른 그래프에 X·Y 고정과 범위 입력을 한다.
+            -->
+            <section class="card graph-card">
+                <p class="chart-note graph-help">휠: X·Y 확대 · 왼쪽 버튼 유지 + 휠: X축만 · 오른쪽 버튼 유지 + 휠: Y축만 · 왼쪽 드래그: 이동 · 왼쪽 클릭: 값 고정(빈 곳 클릭: 해제) · 오른쪽 클릭: 메뉴</p>
+                <div class="axis-row">
+                    <label>축 대상<select id="axisTarget"><option value="mag">FFT 크기 M</option><option value="db">추정 dB SPL</option></select></label>
+                    <label class="check"><input id="lockX" type="checkbox" /><span>X축 고정</span></label>
+                    <label class="check"><input id="lockY" type="checkbox" /><span>Y축 고정</span></label>
+                    <input id="xMin" placeholder="X min" aria-label="X min" />
+                    <input id="xMax" placeholder="X max" aria-label="X max" />
+                    <input id="yMin" placeholder="Y min" aria-label="Y min" />
+                    <input id="yMax" placeholder="Y max" aria-label="Y max" />
+                    <button type="button" id="applyAxis">축 적용/고정</button>
+                    <button type="button" class="secondary" id="autoAxis">축 자동</button>
+                    <button type="button" class="secondary" id="resetZoom">그래프 전체 보기</button>
+                </div>
+                <p class="chart-note" id="packetInfo">수신 목록에서 데이터를 고르세요.</p>
+                <div class="chart-card">
+                    <h2>FFT 크기 M (센서 원본)</h2>
+                    <div class="plot"><canvas id="magChart"></canvas></div>
+                </div>
+                <div class="chart-card">
+                    <h2>추정 dB SPL</h2>
+                    <div class="plot"><canvas id="dbChart"></canvas></div>
+                    <!-- 초음파 dB SPL 환산 설정(2026-12-02). 수신 모니터의 dB 그래프도 같은 값을 쓴다. 스크립트: static/ultrasonic-db.js -->
+                    <!-- 보정(2026-12-02): 기본으로 펼쳐 둔다. 접으면 그래프만 넓게 본다. -->
+                    <details class="db-settings" open>
+                        <summary><b>보정</b> · dB SPL 환산(기준 상수 · 주파수 보정 · 마이크 응답)</summary>
+                        <p class="chart-note" id="dbFormula">추정 dB SPL = 20·log10(M) + 기준 상수 + 주파수 보정</p>
+                        <div class="db-grid">
+                            <label for="ultraDbOffset">기준 상수 (dB)</label>
+                            <input id="ultraDbOffset" inputmode="decimal" />
+                            <!-- 주파수 보정(2026-12-02): kHz·dB를 넣고 + 로 한 점씩 추가. 표에서 값 고치기·삭제. '저장·적용'을 눌러야 서버에 반영. -->
+                            <span class="db-label">주파수 보정</span>
+                            <div class="corr-box">
+                                <div class="corr-add">
+                                    <label>kHz<input id="corrKhz" type="number" step="0.1" min="0" placeholder="예: 25" /></label>
+                                    <label>dB<input id="corrDb" type="number" step="0.1" placeholder="예: 15.3" /></label>
+                                    <button type="button" id="corrAdd" title="보정 점 추가(같은 kHz면 값을 바꿈)">+</button>
+                                    <button type="button" class="secondary" id="corrClear">모두 지우기</button>
+                                </div>
+                                <table class="corr-table">
+                                    <thead><tr><th>kHz</th><th>보정 dB</th><th></th></tr></thead>
+                                    <tbody id="corrRows"></tbody>
+                                </table>
+                                <p class="chart-note">점 사이는 직선으로 잇고, 범위 밖은 양 끝 값을 씁니다. 점이 없으면 전 구간 0 dB.</p>
+                            </div>
+                            <div class="db-actions">
+                                <button type="button" id="ultraDbSave">저장·적용</button>
+                                <button type="button" class="secondary" id="ultraDbReset">기본값으로</button>
+                                <button type="button" class="secondary" id="ultraDbMic" title="Knowles SPW0878LR5H-1 데이터시트 Figure 7(NM) 곡선을 읽은 값">마이크 응답 보정 넣기</button>
+                            </div>
+                        </div>
+                        <p class="chart-note" id="ultraDbNote"></p>
+                    </details>
+                </div>
             </section>
             <section class="card model-list">
-                <div class="section-head"><h2>모델 목록</h2><span>0건</span><button class="stop" id="deleteModel">삭제</button><button class="secondary" id="historyButton">추론이력</button></div>
-                <div class="table-wrap"><table><colgroup><col style="width:7%"><col style="width:8%"><col style="width:12%"><col style="width:39%"><col style="width:14%"><col style="width:20%"></colgroup><thead><tr><th>선택</th><th>번호</th><th>종류</th><th>이름</th><th>상태</th><th>임계치</th></tr></thead><tbody><tr><td colspan="6" class="empty">생성된 진단모델이 없습니다.</td></tr></tbody></table></div>
-                <div class="pagination"><button class="secondary" disabled>«</button><button class="secondary" disabled>‹</button><button aria-current="page">1</button><button class="secondary" disabled>›</button><button class="secondary" disabled>»</button></div>
+                <div class="section-head">
+                    <h2>모델 목록</h2><span id="modelCount">0건</span>
+                    <span class="spacer"></span>
+                    <button class="secondary" id="applyActiveModel" type="button" title="선택한 모델을 이 센서의 실시간 자동 추론 모델로 적용">실시간 적용</button>
+                    <button class="go" id="inferButton" type="button">추론</button>
+                    <button class="secondary" id="historyButton" type="button">추론이력</button>
+                    <button class="stop" id="deleteModel" type="button">삭제</button>
+                </div>
+                <div class="table-wrap"><table><colgroup><col style="width:6%"><col style="width:6%"><col style="width:24%"><col style="width:10%"><col style="width:9%"><col style="width:8%"><col style="width:16%"><col style="width:8%"><col style="width:13%"></colgroup><thead><tr><th>선택</th><th>번호</th><th>이름</th><th>실시간</th><th>상태</th><th>학습 수</th><th>임계치</th><th>추론 수</th><th>생성일</th></tr></thead><tbody id="modelBody"><tr><td colspan="9" class="empty">생성된 진단모델이 없습니다.</td></tr></tbody></table></div>
+                <p class="result-line" id="inferResult"></p>
+                <div class="history-wrap" id="historyWrap" hidden>
+                    <div class="section-head"><h2 id="historyTitle" style="font-size:14px">추론이력</h2></div>
+                    <div class="table-wrap"><table><colgroup><col style="width:30%"><col style="width:16%"><col style="width:16%"><col style="width:10%"><col style="width:28%"></colgroup><thead><tr><th>데이터 수신일시</th><th>점수</th><th>임계치</th><th>이상</th><th>추론 시각</th></tr></thead><tbody id="historyBody"></tbody></table></div>
+                </div>
             </section>
         </div>
     </div>
-    <p class="preview-note">예시 데이터 · 화면 시안 (서버 미연동)</p>
 </main>
 <script src="/static/chart.umd.min.js"></script>
-<script>
-
-
-
-    // 화면 확인용 데이터. 실제 API 및 학습/추론 로직은 연결하지 않는다.
-    const $ = id => document.getElementById(id);
-    const times = ['04:19:07','04:19:05','04:18:55','04:18:35','02:23:46','02:23:44','02:22:40','02:22:30','02:21:15'];
-    const demoRows = Array.from({length:30}, (_,i) => ({id:i+1, date: i<9 ? '2026-11-30 '+times[i] : '2026-11-29 '+String(23-Math.floor((i-9)/2)).padStart(2,'0')+':'+(i%2?'30':'00')+':00', analysis:i===8?'N':'Y', anomaly:i===8?null:i===5?'Y':'N', first:i===8?null:i===5?1:0, probability:i===8?null:[.12,.08,.10,.09,.11,96.34,.07,.06][i%8]}));
-    let records = demoRows.slice(), page=1, selected=new Set([5]), activeId=5;
-    const pageSize=10;
-    function renderRows() {
-        const totalPages=Math.max(1,Math.ceil(records.length/pageSize));
-        page=Math.min(page,totalPages);
-        const visible=records.slice((page-1)*pageSize,page*pageSize);
-        $('recordCount').textContent=`총 ${records.length}건`;
-        $('receptionBody').innerHTML=visible.map(r=>`<tr data-id="${r.id}" class="${selected.has(r.id)?'selected':''}"><td><input type="checkbox" aria-label="데이터 ${r.id} 선택" ${selected.has(r.id)?'checked':''}></td><td>${r.date}</td><td>${r.analysis}</td><td class="${r.anomaly==='Y'?'abnormal':''}">${r.anomaly??'-'}</td><td class="${r.first===1?'abnormal':''}">${r.first??'-'}</td><td class="${r.anomaly==='Y'?'abnormal':''}">${r.probability==null?'-':r.probability.toFixed(2)}</td></tr>`).join('')||'<tr><td colspan="6" class="empty">수신 데이터가 없습니다.</td></tr>';
-        $('receptionBody').querySelectorAll('tr[data-id]').forEach(tr=>{
-            const id=Number(tr.dataset.id), checkbox=tr.querySelector('input');
-            tr.addEventListener('click', e=>{if(e.target===checkbox)return;activeId=id;drawCharts();});
-            checkbox.addEventListener('change',()=>{if(checkbox.checked){selected.add(id);activeId=id;}else selected.delete(id);renderRows();drawCharts();});
-        });
-        $('selectAll').checked=visible.length>0&&visible.every(r=>selected.has(r.id));
-        $('selectAll').indeterminate=visible.some(r=>selected.has(r.id))&&!$('selectAll').checked;
-        $('selectedInfo').textContent=`선택 데이터 ${selected.size}건 | 초음파 센서 01 (ULTRASONIC)`;
-        const p=$('receptionPages');p.replaceChildren();
-        const add=(text,target,disabled=false,active=false)=>{const b=document.createElement('button');b.type='button';b.textContent=text;b.className=active?'':'secondary';b.disabled=disabled;if(active)b.setAttribute('aria-current','page');b.onclick=()=>{page=target;renderRows();};p.append(b);};
-        add('«',1,page===1);add('‹',page-1,page===1);for(let n=1;n<=totalPages;n++)add(n,n,false,n===page);add('›',page+1,page===totalPages);add('»',totalPages,page===totalPages);
-    }
-    $('selectAll').onchange=e=>{records.slice((page-1)*pageSize,page*pageSize).forEach(r=>e.target.checked?selected.add(r.id):selected.delete(r.id));renderRows();};
-    // $('searchForm').onsubmit=e=>{e.preventDefault();const a=$('startDate').value,b=$('endDate').value,lo=$('probMin').value,hi=$('probMax').value;if(a&&b&&a>b||lo!==''&&hi!==''&&Number(lo)>Number(hi)){alert('조회 범위를 확인하세요.');return;} records=demoRows.filter(r=>{const d=r.date.replace(' ','T').slice(0,16);return (!a||d>=a)&&(!b||d<=b)&&(!$('analysisYn').value||r.analysis===$('analysisYn').value)&&(!$('anomalyYn').value||r.anomaly===$('anomalyYn').value)&&(r.probability==null?(!lo||Number(lo)===0)&&(!hi||Number(hi)===100): (lo===''||r.probability>=Number(lo))&&(hi===''||r.probability<=Number(hi)));});selected.clear();activeId=records[0]?.id??null;page=1;renderRows();drawCharts();};
-    // $('searchForm').onreset=()=>{setTimeout(()=>{records=demoRows.slice();page=1;selected.clear();activeId=records[0].id;renderRows();drawCharts();},0);};
-    const bounds={raw:{},fft:{}};
-    let charts=[];
-    function drawCharts(){
-        if(typeof Chart==='undefined')return;
-        charts.forEach(c=>c.destroy());charts=[];
-        const dark=document.documentElement.dataset.theme!=='white';
-        const seed=activeId||0;
-        const raw=activeId==null?[]:Array.from({length:1300},(_,i)=>({x:i*20/1299,y:.12*Math.sin(i*2.8+seed)+.05*Math.sin(i*.17)*Math.cos(i*1.7)+.035*Math.sin(i*5.73)}));
-        const fft=activeId==null?[]:Array.from({length:1001},(_,i)=>({x:i*100,y:.002*Math.abs(Math.sin(i*3.7))+.11*Math.exp(-((i-180)**2)/5)+.35*Math.exp(-((i-400)**2)/4)+.09*Math.exp(-((i-610)**2)/6)}));
-        [["raw",raw,"시간 (ms)","진폭"],["fft",fft,"주파수 (Hz)","크기"]].forEach(([key,data,xTitle,yTitle])=>{
-            charts.push(new Chart($(key+'Chart'),{type:'line',data:{datasets:[{data,borderColor:dark?'#68b8f6':'#1f77b4',borderWidth:1,pointRadius:0,tension:0}]},options:{responsive:true,maintainAspectRatio:false,animation:false,plugins:{legend:{display:false}},scales:{x:{type:'linear',min:bounds[key].min,max:bounds[key].max,title:{display:true,text:xTitle,color:dark?'#b5b5b5':'#3e5164'},ticks:{color:dark?'#b5b5b5':'#64748b'},grid:{color:dark?'#333':'#e2e8f0'}},y:{title:{display:true,text:yTitle,color:dark?'#b5b5b5':'#3e5164'},ticks:{color:dark?'#b5b5b5':'#64748b'},grid:{color:dark?'#333':'#e2e8f0'}}}}}));
-        });
-    }
-    ['raw','fft'].forEach(key=>{$(key+'Apply').onclick=()=>{const a=$(key+'Min').value,b=$(key+'Max').value;if(a!==''&&b!==''&&Number(a)>=Number(b)){alert('최소값은 최대값보다 작아야 합니다.');return;}bounds[key]={min:a===''?undefined:Number(a),max:b===''?undefined:Number(b)};drawCharts();};$(key+'Reset').onclick=()=>{$(key+'Min').value='';$(key+'Max').value='';bounds[key]={};drawCharts();};});
-    ['fftWindow','fftSize'].forEach(id=>$(id).onchange=()=>{alert('화면 시안입니다. 실제 FFT 재계산은 서버 연동 후 구현합니다.');});
-    ['trainButton','inferButton','deleteModel','historyButton'].forEach(id=>$(id).onclick=()=>alert('화면 시안입니다. 해당 기능은 서버 연동 후 사용할 수 있습니다.'));
-    window.addEventListener('sensor-theme',drawCharts);
-    renderRows();drawCharts();
-
-
-    document.addEventListener("DOMContentLoaded", function () {
-        // 날짜 설정
-        setDefaultDates();
-
-        // 기기 정보 호출
-        loadDevices();
-    });
-
-</script>
-<script src="/static/theme.js"></script>
-<script src="/static/model.js"></script>
+<script src="/static/hammer.min.js"></script>
+<script src="/static/chartjs-plugin-zoom.min.js"></script>
+<script src="/static/api.js?v=1"></script>
+<script src="/static/graph.js?v=18"></script>
+<script src="/static/theme.js?v=5"></script>
+<script src="/static/model.js?v=4"></script>
+<script src="/static/ultrasonic-db.js?v=3"></script>
 </body>
 </html>

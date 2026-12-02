@@ -22,7 +22,6 @@ import re
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from web_ultrasonic.src import kind_view
 from web_ultrasonic.src.db_util import _iso
 
 # 평면도로 받을 이미지 형식. 확장자 → 브라우저에 보낼 media type.
@@ -354,7 +353,7 @@ class SiteMixin:
                         (mac, state, link, alarm, now, now),
                     )
                     continue
-                # 이름만 바뀐 경우(정상 ↔ 양호: 같은 '제때 수신·이상 없음'에서 진동 통계가 생기거나 없어짐)는
+                # 이름만 바뀐 경우(정상 ↔ 양호: 같은 '제때 수신·이상 없음'에서 추론 결과가 생기거나 없어짐)는
                 # 알림으로 남기지 않고 상태 칸만 고친다(2026-11-23 네 구간 도입 직후 모든 MEMS가 한꺼번에 바뀌는 것 방지).
                 if {before["state"], state} == {"ok", "good"}:
                     self._conn.execute(
@@ -405,11 +404,7 @@ class SiteMixin:
         return [dict(row) for row in rows]
 
     def unacked_problems(self):
-        """확인 안 한 문제 알림 수(위험·미수신·경고·지연으로 바뀐 기록). 대문 '최근 알림' 탭 배지.
-
-        주의(ISO B 허용 구간)는 기록에는 남지만 배지에 세지 않는다. 값이 1.4 근처에서 오르내리면
-        매시간 알림이 쌓이기 때문이다.
-        """
+        """확인 안 한 문제 알림 수(이상·미수신·지연으로 바뀐 기록). 센서 현황 '최근 알림' 탭 배지."""
         with self.lock:
             row = self._conn.execute(
                 "SELECT COUNT(*) FROM site_state_history WHERE acked_at='' AND state IN ('alarm','lost','warn','late')"
@@ -441,61 +436,43 @@ class SiteMixin:
 
     # ---------- 상태 판정용 읽기 ----------
     def site_rows(self):
-        """대문 상태 API가 쓰는 MAC별 원자료를 한 번에 읽는다.
+        """센서 현황 상태 API가 쓰는 MAC별 원자료를 한 번에 읽는다(web_ultrasonic, 2026-12-02).
 
-        - device: 이름, 마지막 수신 시각·센서 종류·배터리
-        - sensor_config: 마지막 설정 JSON(웹이 보낸 것 + 브로커 retain으로 받은 것)
-        - measurement(ADXL·PIEZO 중 가장 늦은 줄, 종류는 stat_sensor): **가장 최근 통계 한 줄**의 SRSS·세트 수·시각
-          (2026-11-19 결정). 같은 MAC이 SENSORTYPE을 바꿔 보내면 지금 보내는 종류의 통계가 판정에 쓰인다
-          (2026-11-25부터 PIEZO도 site_status.JUDGED_KINDS에 들어 같은 기준으로 판정).
-          설정 > 장치에서 숨긴 종류(device.kind_view, 2026-11-25)의 통계 줄은 고르지 않는다..
-          전체 평균으로 판정하면 지난 문제가 오래 남고 새 문제는 평균에 묻히므로 최근 줄 하나로 판정한다.
-          2026-11-23부터 통계는 한 시간 한 줄이라 가장 최근 한 시간(그 시간 세트들의 평균)이다.
-          지금 통계 기준 버전(stat_profile)의 줄만 본다(store_query._active_profile_id).
-        - packet: 최근 패킷 120개의 (수신 시각, 종류, 축)(연결 판정용 수신 간격). 측정으로 묶는 일은 site_status가 한다.
+        - device: 이름, 마지막 수신 시각·종류·배터리
+        - sensor_config: 마지막 설정 JSON(SENSING_PERIOD로 원래 간격, 웹이 보낸 것 + 브로커 retain)
+        - ai_infer: 그 MAC 패킷의 **가장 최근 추론 한 줄**(점수·임계치·이상 여부·모델 이름·시각).
+          예전 진동 통계(measurement SRSS) 판정 자리를 대신한다. 추론이 없으면 판정 없음.
+        - packet: 최근 패킷 120개의 수신 시각(연결 판정용 수신 간격).
 
-        이름(display_name)이 없거나 설정 > 장치 '표시'를 끈(visible=0) MAC은 넣지 않는다(2026-11-24). 이름을 붙인 센서만 '등록된 센서'로 보고
-        센서 현황 목록·요약 수·평면도 배치 목록·상태 변화 기록(site_watch)에서 뺀다. 수신 저장과 매시 통계는 그대로 하므로
-        설정 > 장치에서 이름을 붙이면 그 전 기록까지 바로 보인다. 이름을 붙일 곳(설정 > 장치, 센서 수신 모니터)에는 계속 보인다.
+        이름(display_name)이 없거나 '표시'를 끈 MAC, 진동만 받았던 MAC(예전 DB)은 넣지 않는다.
         """
         with self.lock:
             devices = self._conn.execute(
                 """
-                SELECT d.mac, d.display_name, d.last_at, d.last_sensor, d.last_battery, d.kind_view,
+                SELECT d.mac, d.display_name, d.last_at, d.last_sensor, d.last_battery,
                        c.payload AS config, c.updated_at AS config_at, c.action AS config_action,
-                       m.set_count AS set_count, m.srss_mms AS srss_mms, m.sensor_type AS stat_sensor,
-                       m.last_at AS stat_last_at, m.first_at AS stat_first_at
+                       i.score AS ai_score, i.threshold AS ai_threshold, i.anomaly AS ai_anomaly,
+                       i.created_at AS ai_at, p.received_at AS ai_packet_at, m.name AS ai_model
                 FROM device d
                 LEFT JOIN sensor_config c ON c.mac=d.mac
-                LEFT JOIN measurement m ON m.id = (
-                    SELECT id FROM measurement
-                    WHERE mac=d.mac AND sensor_type IN ('ADXL','PIEZO') AND COALESCE(profile_id, 0)=?
-                      AND {shown}
-                    ORDER BY last_at DESC, id DESC LIMIT 1
+                LEFT JOIN ai_infer i ON i.id = (
+                    SELECT ai.id FROM ai_infer ai JOIN packet pp ON pp.id = ai.packet_id
+                    WHERE pp.mac = d.mac ORDER BY ai.id DESC LIMIT 1
                 )
+                LEFT JOIN packet p ON p.id = i.packet_id
+                LEFT JOIN ai_model m ON m.id = i.model_id
                 WHERE d.mac IS NOT NULL AND d.mac<>'' AND TRIM(d.display_name)<>'' AND d.visible=1
+                  AND d.last_sensor IN ('', 'ULTRASONIC')
                 ORDER BY d.created_at, d.mac
-                """.replace("{shown}", kind_view.sql_shown("d", "sensor_type")),
-                (self._active_profile_id(),),
+                """
             ).fetchall()
             result = []
             for row in devices:
                 item = dict(row)
-                # 종류별 표시(2026-11-25, kind_view.py): 받은 종류를 모두 숨겼으면 '표시' 끔과 같이 뺀다.
-                # 판정용 통계 줄(위 measurement)은 보이는 종류에서만 고른다. 수신 판정용 패킷 시각(recent_times)은
-                # 숨긴 종류도 그대로 쓴다(센서가 살아 있으면 수신은 정상, 2026-11-25 결정).
-                item["kind_view"] = kind_view.parse(item.get("kind_view"))
-                if kind_view.all_hidden(item["kind_view"]):
-                    continue
-                item["limit"] = self._read_srss_limit(item["mac"])
-                item["zones"] = self._read_zones(item["mac"])  # 양호·주의·경고·위험 경계(limits.zone_bounds)
-                # 최근 패킷 120개의 (시각, 종류, 축). 측정 한 번 묶기(ADXL X→Y→Z)는 site_status가 한다.
-                # sensor_type·axis는 행 앞쪽 열이라 뒤쪽의 큰 HEX·샘플 열(overflow 페이지)은 읽지 않는다.
-                # 15초마다 MAC 수만큼 부르므로 이렇게 가볍게 둔다.
                 times = self._conn.execute(
-                    "SELECT received_at AS t, sensor_type, axis FROM packet WHERE mac=? ORDER BY received_at DESC LIMIT 120",
+                    "SELECT received_at AS t FROM packet WHERE mac=? ORDER BY received_at DESC LIMIT 120",
                     (item["mac"],),
                 ).fetchall()
-                item["recent_times"] = [(r["t"], r["sensor_type"], r["axis"]) for r in reversed(times) if r["t"]]
+                item["recent_times"] = [r["t"] for r in reversed(times) if r["t"]]
                 result.append(item)
         return result

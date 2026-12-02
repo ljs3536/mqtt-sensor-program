@@ -1,9 +1,9 @@
-"""프로세스 안에서 하나씩만 만드는 수신·송신·DB 객체."""
+"""프로세스 안에서 하나씩만 만드는 수신·DB·진단모델 객체(web_ultrasonic)."""
 
+from web_ultrasonic.src.model_service import ModelService
 from web_ultrasonic.src.monitor_service import MonitorService
-from web_ultrasonic.src.replay import ReplayService
 from web_ultrasonic.src.store import Store
 
 store = Store()
-replay = ReplayService()
-monitor = MonitorService(store)
+model_service = ModelService(store)
+monitor = MonitorService(store, on_packet=model_service.enqueue)

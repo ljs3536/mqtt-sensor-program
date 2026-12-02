@@ -1,39 +1,92 @@
 const deviceRows = document.querySelector("#deviceRows");
 const settingsNote = document.querySelector("#settingsNote");
+const autoInferEnabled = document.querySelector("#autoInferEnabled");
+const settingsAiChip = document.querySelector("#settingsAiChip");
+const defaultModelChip = document.querySelector("#defaultModelChip");
+const defaultThresholdInput = document.querySelector("#defaultThreshold");
+const saveDefaultThresholdBtn = document.querySelector("#saveDefaultThreshold");
+const autoInferNote = document.querySelector("#autoInferNote");
+
+let defaultModelId = null;
+let allModels = [];
 
 /** 설정 화면 안내 문장을 바꾼다. */
 function note(text) {
   settingsNote.textContent = text;
 }
 
-/** 위험 기준(SRSS 한계) 입력이 0보다 큰 숫자인지 확인한다. 아니면 null. */
-function limitValue(input) {
-  const value = Number(input.value);
-  if (!Number.isFinite(value) || value <= 0) return null;
-  return value;
+/** 실시간 자동 추론 상태·기본 모델(default) 상태를 불러와 표시한다. */
+async function loadAutoInferStatus() {
+  const response = await fetch("/api/model/status");
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.detail || "자동 추론 상태 조회 실패");
+  const ai = data.ai || {};
+  const auto = data.auto_infer || {};
+  const def = data.default_model || {};
+  defaultModelId = def.id ?? null;
+  if (autoInferEnabled) autoInferEnabled.checked = auto.enabled !== false;
+  if (settingsAiChip) {
+    settingsAiChip.dataset.ok = ai.ok ? "1" : "0";
+    settingsAiChip.textContent = ai.ok ? "AI 서버 연결됨" : "AI 서버 연결 안 됨";
+    settingsAiChip.title = ai.ok ? `${ai.url} · 모델 폴더 ${ai.model_dir || ""}` : `${ai.url}: ${ai.error || ""}`;
+  }
+  if (defaultModelChip) {
+    defaultModelChip.dataset.ok = def.file_ok ? "1" : "0";
+    defaultModelChip.textContent = def.file_ok ? "기본 모델(default) 준비됨" : "기본 모델 파일 없음";
+    defaultModelChip.title = def.file_ok
+      ? `${def.model_dir || ""}/default.ckpt, default_prototype.npy`
+      : `${def.model_dir || ""} 폴더에 default.ckpt, default_prototype.npy를 두세요`;
+  }
+  if (defaultThresholdInput && def.threshold != null) {
+    defaultThresholdInput.value = Number(def.threshold);
+  }
+  if (autoInferNote) {
+    autoInferNote.textContent = def.file_ok
+      ? `이름이 등록된 초음파 센서만 실시간 자동 추론을 수행합니다. 전용 모델을 고르지 않으면 기본 모델(default)로 동작합니다. (모델 폴더: ${def.model_dir || ""})`
+      : `이름이 등록된 초음파 센서만 실시간 자동 추론을 수행합니다. 기본 모델을 쓰려면 ${def.model_dir || "web_ultrasonic/models"} 폴더에 default.ckpt 와 default_prototype.npy 를 넣어 주세요.`;
+  }
+}
+
+if (autoInferEnabled) {
+  autoInferEnabled.onchange = async () => {
+    try {
+      const data = await settingsPostJson("/api/model/auto-infer", { enabled: autoInferEnabled.checked });
+      note(data.enabled ? "실시간 자동 추론을 켰습니다." : "실시간 자동 추론을 껐습니다.");
+    } catch (error) {
+      autoInferEnabled.checked = !autoInferEnabled.checked;
+      note(error.message);
+    }
+  };
+}
+
+if (saveDefaultThresholdBtn) {
+  saveDefaultThresholdBtn.onclick = async () => {
+    if (defaultModelId == null) return note("기본 모델 정보를 아직 불러오지 못했습니다.");
+    try {
+      const data = await settingsPostJson(`/api/model/models/${defaultModelId}/threshold`, {
+        threshold: defaultThresholdInput.value,
+      });
+      note(`기본 모델(default) 임계치를 ${Number(data.threshold).toFixed(4)}(으)로 저장했습니다. 다음 추론부터 적용됩니다.`);
+      await loadAutoInferStatus();
+    } catch (error) {
+      note(error.message);
+    }
+  };
 }
 
 /**
- * 표시 이름·설치 위치와 진동 구간(양호 상한·주의 상한·위험 기준)을 서버에 저장한다. zones = {good, caution, limit}.
- * 위치(device.location, 2026-11-24)는 이름과 같은 요청으로 보낸다. 통계 화면 이름 아래에 보인다.
+ * 표시 이름·설치 위치를 서버에 저장한다(2026-12-02: 진동 구간 저장은 지웠다).
+ * 위치(device.location)는 센서 현황 카드 등에 보인다.
  */
-async function saveDevice(mac, name, zones, location) {
-  const nameResponse = await fetch("/api/db/device-name", {
+async function saveDevice(mac, name, location) {
+  const response = await fetch("/api/db/device-name", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ mac, display_name: name, location }),
   });
-  const nameData = await nameResponse.json();
-  if (!nameResponse.ok) throw new Error(nameData.detail || "이름 저장 실패");
-  // 양호·주의 상한을 둘 다 비우면 서버가 위험 기준의 ISO 비율(1.4/4.5, 2.8/4.5)로 계산한다(limits.zone_bounds).
-  const zoneResponse = await fetch("/api/db/zones", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ mac, good: zones.good, caution: zones.caution, limit: zones.limit }),
-  });
-  const zoneData = await zoneResponse.json();
-  if (!zoneResponse.ok) throw new Error(zoneData.detail || "진동 구간 저장 실패");
-  return { name: nameData.display_name, location: nameData.location || "", zones: zoneData };
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.detail || "이름 저장 실패");
+  return { name: data.display_name, location: data.location || "" };
 }
 
 /* ---------- 센서 사진 (MAC마다 한 장, 2026-11-23) ----------
@@ -134,6 +187,71 @@ function photoCell(item) {
   return cell;
 }
 
+/** 표의 '적용 모델' 칸: 이름이 등록된 센서만 실시간 자동 추론 모델을 선택할 수 있다. */
+function modelCell(item) {
+  const cell = document.createElement("td");
+  const select = document.createElement("select");
+  select.className = "w-model";
+  const named = !!String(item.display_name || "").trim();
+  if (!named) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "이름 등록 후 적용";
+    select.appendChild(opt);
+    select.disabled = true;
+    select.title = "이름이 등록된 센서만 실시간 자동 추론을 수행합니다";
+    cell.appendChild(select);
+    return cell;
+  }
+
+  const readyModels = allModels.filter((m) => !m.is_default && m.mac === item.mac && m.status === "ready");
+  const defOpt = document.createElement("option");
+  defOpt.value = "";
+  defOpt.textContent = "기본 모델 (default)";
+  select.appendChild(defOpt);
+
+  readyModels.forEach((m) => {
+    const opt = document.createElement("option");
+    opt.value = String(m.id);
+    const th = m.threshold == null ? "" : ` (임계치 ${Number(m.threshold).toFixed(4)})`;
+    opt.textContent = `${m.name}${th}${m.file_ok ? "" : " [파일 없음]"}`;
+    select.appendChild(opt);
+  });
+
+  const offOpt = document.createElement("option");
+  offOpt.value = "0";
+  offOpt.textContent = "추론 사용 안 함";
+  select.appendChild(offOpt);
+
+  if (item.active_model_id === 0) {
+    select.value = "0";
+  } else if (item.active_model_id != null && readyModels.some((m) => m.id === item.active_model_id)) {
+    select.value = String(item.active_model_id);
+  } else {
+    select.value = "";
+  }
+
+  let prev = select.value;
+  select.onchange = async () => {
+    const next = select.value;
+    select.disabled = true;
+    try {
+      const payload = { mac: item.mac, model_id: next === "" ? null : Number(next) };
+      const res = await settingsPostJson("/api/model/active", payload);
+      item.active_model_id = res.active_model_id;
+      prev = next;
+      note(`${item.mac} 실시간 추론 모델을 '${res.model_name}'(으)로 변경했습니다.`);
+    } catch (error) {
+      select.value = prev;
+      note(error.message);
+    } finally {
+      select.disabled = false;
+    }
+  };
+  cell.appendChild(select);
+  return cell;
+}
+
 /** 장치 한 줄을 표에 넣고 저장·삭제 버튼을 서버에 연결한다. */
 function appendRow(item) {
   const tr = document.createElement("tr");
@@ -153,34 +271,6 @@ function appendRow(item) {
   locationInput.placeholder = "설치 위치";
   locationInput.maxLength = 100;
   locationCell.appendChild(locationInput);
-  // 진동 구간 세 칸. 양호·주의 상한은 사람이 저장한 값(custom)일 때만 채우고, 자동이면 비운 채 자동 값을 흐리게 보인다.
-  const zones = item.zones || { good: 1.4, caution: 2.8, limit: item.limit ?? 4.5, custom: false };
-  const round = (value) => String(Math.round(Number(value) * 100) / 100);
-  const zoneInput = (value, auto, title) => {
-    const input = document.createElement("input");
-    input.className = "w-limit";
-    input.value = value;
-    input.placeholder = auto;
-    input.title = title;
-    return input;
-  };
-  const limitCell = document.createElement("td");
-  const zoneBox = document.createElement("div");
-  zoneBox.className = "settings-zones";
-  // 흐린 안내 글자는 '비우면 쓰일 값' = 위험 기준 × ISO 비율(1.4/4.5, 2.8/4.5, 서버 limits.zone_bounds와 같음).
-  const autoGood = round((Number(zones.limit) * 1.4) / 4.5);
-  const autoCaution = round((Number(zones.limit) * 2.8) / 4.5);
-  const goodInput = zoneInput(zones.custom ? round(zones.good) : "", `자동 ${autoGood}`, "양호 상한: 이보다 작으면 양호, 이상이면 주의. 비우면 자동(위험 기준 × 1.4/4.5)");
-  const cautionInput = zoneInput(zones.custom ? round(zones.caution) : "", `자동 ${autoCaution}`, "주의 상한: 이상이면 경고. 비우면 자동(위험 기준 × 2.8/4.5)");
-  const limitInput = zoneInput(round(zones.limit), "4.5", "위험 기준(SRSS 한계): 이상이면 위험");
-  const dot = (state) => {
-    const mark = document.createElement("i");
-    mark.className = `state-${state}`;
-    mark.style.background = "var(--c)";
-    return mark;
-  };
-  zoneBox.append(dot("good"), goodInput, dot("caution"), cautionInput, dot("warn"), limitInput, dot("alarm"));
-  limitCell.appendChild(zoneBox);
   const packetCell = document.createElement("td");
   packetCell.className = "settings-meta";
   packetCell.textContent = String(item.packets || 0);
@@ -197,25 +287,12 @@ function appendRow(item) {
   deleteButton.textContent = "이름 삭제";
   deleteButton.style.marginLeft = "6px";
   actionCell.append(saveButton, deleteButton);
-  tr.append(macCell, nameCell, locationCell, limitCell, photoCell(item), packetCell, timeCell, actionCell);
+  tr.append(macCell, nameCell, locationCell, modelCell(item), photoCell(item), packetCell, timeCell, actionCell);
 
   saveButton.onclick = async () => {
-    const limit = limitValue(limitInput);
-    if (limit == null) {
-      note("위험 기준은 0보다 큰 숫자여야 합니다.");
-      return;
-    }
-    const good = goodInput.value.trim();
-    const caution = cautionInput.value.trim();
-    if ((good === "") !== (caution === "")) {
-      note("양호 상한과 주의 상한은 둘 다 넣거나 둘 다 비워 주세요(비우면 자동).");
-      return;
-    }
     try {
-      const saved = await saveDevice(item.mac, nameInput.value.trim(), { good, caution, limit }, locationInput.value.trim());
-      const z = saved.zones;
-      note(`${item.mac} 이름 '${saved.name}'${saved.location ? `, 위치 '${saved.location}'` : ""}, 진동 구간 양호 < ${round(z.good)} ≤ 주의 < ${round(z.caution)} ≤ 경고 < ${round(z.limit)} ≤ 위험` +
-        `${z.custom ? "" : " (양호·주의 상한 자동)"} 을 저장했습니다.`);
+      const saved = await saveDevice(item.mac, nameInput.value.trim(), locationInput.value.trim());
+      note(`${item.mac} 이름 '${saved.name}'${saved.location ? `, 위치 '${saved.location}'` : ""}을(를) 저장했습니다.`);
       await load();
     } catch (error) {
       note(error.message);
@@ -238,11 +315,20 @@ function appendRow(item) {
   deviceRows.appendChild(tr);
 }
 
-/** 서버의 장치 목록으로 설정 표를 다시 그린다. */
+/** 서버의 장치 목록과 진단모델 목록으로 설정 표를 다시 그린다. */
 async function load() {
-  const response = await fetch("/api/db/devices");
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.detail || "장치 목록 실패");
+  const [devResp, modResp] = await Promise.all([
+    fetch("/api/db/devices"),
+    fetch("/api/model/models").catch(() => null),
+  ]);
+  const data = await devResp.json();
+  if (!devResp.ok) throw new Error(data.detail || "장치 목록 실패");
+  if (modResp && modResp.ok) {
+    allModels = await modResp.json();
+  } else {
+    allModels = [];
+  }
+  loadAutoInferStatus().catch(() => {});
   deviceRows.replaceChildren();
   if (!data.length) {
     const tr = document.createElement("tr");
@@ -262,19 +348,12 @@ document.querySelector("#addDevice").onclick = async () => {
     note("MAC을 입력하세요.");
     return;
   }
-  const limit = limitValue(document.querySelector("#newLimit"));
-  if (limit == null) {
-    note("위험 기준은 0보다 큰 숫자여야 합니다.");
-    return;
-  }
   try {
-    // 추가할 때는 위험 기준만 받고 양호·주의 상한은 자동(ISO 비율). 표에서 따로 고칠 수 있다.
-    const saved = await saveDevice(mac, document.querySelector("#newName").value.trim(), { good: "", caution: "", limit },
-      document.querySelector("#newLocation").value.trim());
+    const saved = await saveDevice(mac, document.querySelector("#newName").value.trim(), document.querySelector("#newLocation").value.trim());
     document.querySelector("#newMac").value = "";
     document.querySelector("#newName").value = "";
     document.querySelector("#newLocation").value = "";
-    note(`${mac} 이름 '${saved.name}', 위험 기준 ${saved.zones.limit} mm/s(양호·주의 상한 자동)를 추가했습니다.`);
+    note(`${mac} 이름 '${saved.name}'을(를) 추가했습니다.`);
     await load();
   } catch (error) {
     note(error.message);
@@ -282,10 +361,10 @@ document.querySelector("#addDevice").onclick = async () => {
 };
 
 
-/* ---------- 설정 탭(장치·수신 / 장치 표시 / 평면도 배치 / 통계 데이터) ----------
- * 주소 끝 #devices #display #plan #stats 로 바로 연다(대문의 ⚙ 버튼은 /settings#plan).
+/* ---------- 설정 탭(장치·수신 / 장치 표시 / 평면도 배치) ----------
+ * 주소 끝 #devices #display #plan 으로 바로 연다(대문의 ⚙ 버튼은 /settings#plan).
  * 평면도 배치 탭은 static/site.js(편집 모드)가 그린다. */
-const TABS = ["devices", "display", "plan", "stats"];
+const TABS = ["devices", "display", "plan"];
 function showTab(name) {
   const tab = TABS.includes(name) ? name : "devices";
   document.querySelectorAll("[data-tab]").forEach((button) => button.classList.toggle("active", button.dataset.tab === tab));
@@ -293,10 +372,6 @@ function showTab(name) {
   // 두 탭이 같은 장치 정보를 보이므로, 탭을 열 때마다 서버 값으로 다시 그린다(다른 탭에서 바꾼 것 반영).
   if (tab === "devices") load().catch((error) => note(error.message));
   if (tab === "display") loadDisplay().catch((error) => displayNote(error.message));
-  if (tab === "stats") {
-    loadCsvImport();
-    if (window.loadStatProfile) window.loadStatProfile();
-  }
 }
 document.querySelectorAll("[data-tab]").forEach((button) => {
   button.addEventListener("click", () => {
@@ -307,98 +382,23 @@ document.querySelectorAll("[data-tab]").forEach((button) => {
 window.addEventListener("hashchange", () => showTab(location.hash.slice(1)));
 showTab(location.hash.slice(1));
 
-/* ---------- 통계 데이터: CSV 데이터 가져오기(2026-11-24, src/csv_import.py) ----------
- * POST /api/db/csv-import 로 시작하면 서버가 백그라운드로 data_csv_web의 CSV를 packet에 넣는다.
- * 도는 동안 1초마다 GET으로 진행(읽은 양 / 전체 CSV 크기)을 본다. 통계는 만들지 않으므로,
- * 끝나면 위 '지금 기준으로 다시 계산'을 누르라고 안내한다. 이미 DB에 있는 패킷은 서버가 건너뛴다. */
-let csvTimer = null;
-function csvText(id, text) {
-  document.querySelector(id).textContent = text;
-}
-function paintCsvImport(data) {
-  if (data.folder) csvText("#csvFolder", data.folder);
-  if (data.found) csvText("#csvFound", `${data.found.files}개 파일 · ${data.found.folders}개 폴더 · ${data.found.mb} MB`);
-  if (data.packets) {
-    const p = data.packets;
-    const fill = Number(p.fill) || 0;  // 실측이 빈 시간을 채운 줄(2026-11-24)
-    csvText("#csvPackets", `${(p.live + p.csv + fill).toLocaleString()}개 (실시간 수신 ${p.live.toLocaleString()} · CSV에서 가져옴 ${p.csv.toLocaleString()}` +
-      `${fill ? ` · 빈 시간 채움 ${fill.toLocaleString()}` : ""})`);
-  }
-  const running = !!data.running;
-  document.querySelector("#csvImportRun").disabled = running;
-  csvText("#csvPhase", running ? `${data.phase}…` : "");
-  const bar = document.querySelector("#csvProgress");
-  bar.hidden = !running;
-  bar.firstElementChild.style.width = data.total ? `${Math.max(2, Math.round((data.done / data.total) * 100))}%` : "2%";
-  const result = document.querySelector("#csvResult");
-  result.classList.toggle("error", !!data.error);
-  if (data.error) {
-    result.textContent = `실패: ${data.error}`;
-    result.title = "";
-  } else if (data.result) {
-    const r = data.result;
-    const time = (value) => String(value || "").replace("T", " ").slice(0, 16);
-    const range = r.first_at ? ` CSV 기간 ${time(r.first_at)} ~ ${time(r.last_at)}.` : "";
-    const types = Object.entries(r.by_type || {}).map(([kind, n]) => `${kind} ${n}`).join(", ");
-    const extra = [r.duplicates ? `이미 있어 건너뜀 ${r.duplicates}` : "", r.skipped ? `읽지 못한 줄 ${r.skipped}` : ""]
-      .filter(Boolean).join(" · ");
-    result.textContent = `${r.message}${range} 읽은 줄 ${r.rows}(${types}) · 넣음 ${r.saved}${extra ? " · " + extra : ""} · ${r.seconds}초`;
-    result.title = [`수신 저장이 기다린 최대 시간 약 ${r.max_lock_ms} ms(묶음 ${r.chunks}번)`, ...(r.skipped_examples || [])].join(String.fromCharCode(10));
-  } else {
-    result.textContent = "";
-  }
-}
-async function loadCsvImport() {
-  const state = await fetch("/api/db/csv-import").then((response) => response.json());
-  paintCsvImport(state);
-  clearTimeout(csvTimer);
-  if (state.running) csvTimer = setTimeout(loadCsvImport, 1000);
-  // 방금 끝났으면 파일·패킷 수를 다시 받아 둔다(도는 동안 GET은 진행만 돌려준다).
-  else if (state.result && !state.packets) loadCsvImport();
-}
-document.querySelector("#csvImportRun").onclick = async () => {
-  if (!confirm("CSV 폴더의 데이터를 DB에 넣습니다. 이미 있는 패킷은 건너뜁니다. 데이터가 많으면 수십 분 걸릴 수 있고, 그동안에도 수신은 계속됩니다. 계속할까요?")) return;
-  const response = await fetch("/api/db/csv-import", { method: "POST" });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    alert(data.detail || "시작하지 못했습니다");
-    return;
-  }
-  loadCsvImport();
-};
-
-/* ---------- 장치 표시 탭(2026-11-25) ----------
- * 화면에 무엇을 보일지만 정한다. 누르는 즉시 저장(장치 · 수신 탭의 '저장' 버튼과 따로).
- * - 화면 표시(전체): device.visible. 끄면 이름이 있어도 센서 현황·분석·통계에서 숨긴다(POST /api/db/device-visible).
- *   이름이 없으면 어차피 안 보이므로 칸을 끈다.
- * - PIEZO / MEMS / 초음파: device.kind_view(서버 kind_view.py). 그 센서가 **실제로 보낸 적 있는 종류에만** 체크 칸이
- *   생기고, 받은 적 없는 종류는 '–'. 끄면 그 종류만 센서 현황 판정·아이콘, 통계 화면 줄, 분석 목록에서 뺀다
- *   (POST /api/db/device-kind). 값 -1(이미 다른 종류가 있는 센서에 새로 들어와 자동 숨김)은 주황 '새'를 붙인다.
- * 어느 쪽이든 수신 저장·통계 계산·수신 판정은 그대로다. */
-const KIND_TEXT = { PIEZO: "PIEZO", ADXL: "MEMS", ULTRASONIC: "초음파" };
+/* ---------- 장치 표시 탭 ----------
+ * 이름·MAC·위치와 '화면 표시' 체크(누르는 즉시 저장, POST /api/db/device-visible). 끄면 센서 현황·진단모델 목록에서 숨긴다.
+ * 수신 저장은 그대로다. 2026-12-02: 종류(PIEZO·MEMS·초음파)별 표시 칸은 지웠다(초음파만 받는다). */
 const displayRows = document.querySelector("#displayRows");
 const displayNote = (text) => (document.querySelector("#displayNote").textContent = text);
 
-async function postJson(url, body) {
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  const data = await response.json();
+async function settingsPostJson(url, body) {
+  const { response, data } = await postJson(url, body);
   if (!response.ok) throw new Error(data.detail || "저장 실패");
   return data;
 }
 
-/** 줄 흐림: 이름이 없거나 전체 표시를 껐거나 보이는 종류가 하나도 없으면 화면에 안 나오는 센서. */
+/** 줄 흐림: 이름이 없거나 화면 표시를 끈 센서. */
 function paintDisplayRow(tr, item) {
-  const view = item.kind_view || {};
-  const kinds = Object.keys(view);
-  const anyShown = !kinds.length || kinds.some((kind) => Number(view[kind]) === 1);
   const named = !!String(item.display_name || "").trim();
-  const shown = named && !!item.visible && anyShown;
-  tr.classList.toggle("display-off", !shown);
-  tr.querySelector(".display-state").textContent = !named ? "이름 없음" : !item.visible ? "숨김" : !anyShown ? "숨김(모든 종류)" : "보임";
+  tr.classList.toggle("display-off", !(named && !!item.visible));
+  tr.querySelector(".display-state").textContent = !named ? "이름 없음" : !item.visible ? "숨김" : "보임";
 }
 
 function displayRow(item) {
@@ -419,13 +419,13 @@ function displayRow(item) {
   allBox.type = "checkbox";
   allBox.checked = item.visible == null ? true : !!item.visible;
   allBox.disabled = !named;
-  allBox.title = named ? "끄면 이 센서를 센서 현황·분석·통계에서 숨깁니다" : "이름이 있어야 화면에 보입니다(장치 · 수신 탭에서 이름을 붙이세요)";
+  allBox.title = named ? "끄면 이 센서를 센서 현황·진단모델 목록에서 숨깁니다" : "이름이 있어야 화면에 보입니다(장치 · 수신 탭에서 이름을 붙이세요)";
   allBox.onchange = async () => {
     try {
-      const data = await postJson("/api/db/device-visible", { mac: item.mac, visible: allBox.checked });
+      const data = await settingsPostJson("/api/db/device-visible", { mac: item.mac, visible: allBox.checked });
       item.visible = data.visible;
       paintDisplayRow(tr, item);
-      displayNote(data.visible ? `${item.mac} 을 화면에 보입니다.` : `${item.mac} 을 화면에서 숨깁니다(수신·통계 계산은 계속).`);
+      displayNote(data.visible ? `${item.mac} 을 화면에 보입니다.` : `${item.mac} 을 화면에서 숨깁니다(수신·저장은 계속).`);
     } catch (error) {
       allBox.checked = !allBox.checked;
       displayNote(error.message);
@@ -433,45 +433,6 @@ function displayRow(item) {
   };
   allCell.appendChild(allBox);
   tr.append(nameCell, macCell, placeCell, allCell);
-  // 종류 칸
-  const view = item.kind_view || {};
-  ["PIEZO", "ADXL", "ULTRASONIC"].forEach((kind) => {
-    const td = cell(null, "settings-show display-kind");
-    if (!(kind in view)) {
-      td.textContent = "–";
-      td.title = `이 센서는 ${KIND_TEXT[kind]} 데이터를 보낸 적이 없습니다`;
-      tr.appendChild(td);
-      return;
-    }
-    const label = document.createElement("label");
-    const box = document.createElement("input");
-    box.type = "checkbox";
-    box.dataset.kind = kind;
-    box.checked = Number(view[kind]) === 1;
-    label.appendChild(box);
-    if (Number(view[kind]) === -1) {
-      const mark = document.createElement("span");
-      mark.className = "kind-new";
-      mark.textContent = "새";
-      mark.title = "이미 다른 종류가 있는 센서에 새로 들어온 종류라 자동으로 숨겼습니다. 체크하면 화면에 보입니다.";
-      label.appendChild(mark);
-    }
-    label.title = `${KIND_TEXT[kind]}: 끄면 이 종류만 센서 현황 판정·통계·분석 목록에서 뺍니다(저장·계산은 계속)`;
-    box.onchange = async () => {
-      try {
-        const data = await postJson("/api/db/device-kind", { mac: item.mac, kind, shown: box.checked });
-        item.kind_view = data.kind_view;
-        label.querySelector(".kind-new")?.remove();
-        paintDisplayRow(tr, item);
-        displayNote(`${item.display_name || item.mac} 의 ${KIND_TEXT[kind]}을(를) ${box.checked ? "화면에 보입니다" : "화면에서 숨깁니다(수신·통계 계산은 계속)"}.`);
-      } catch (error) {
-        box.checked = !box.checked;
-        displayNote(error.message);
-      }
-    };
-    td.appendChild(label);
-    tr.appendChild(td);
-  });
   tr.append(cell(null, "settings-meta display-state"), cell(item.last_at || "", "settings-meta"));
   paintDisplayRow(tr, item);
   return tr;

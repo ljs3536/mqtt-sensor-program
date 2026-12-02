@@ -1,147 +1,347 @@
-/* 수신 모니터 버튼과 서버 함수를 연결한다. */
-document.querySelector("#clearLog").onclick = () => {
-  fetch("/api/monitor/logs/clear", { method: "POST" }).then(() => refresh());
-};
-document.querySelector("#sensor").onchange = () => {
-  fillProfiles();
-  syncSensorType(true);
-};
-document.querySelector("#sensorType")?.addEventListener("change", () => syncSensorType(false));
-
 /*
- * Fs + N 직접 입력(2026-11-24, 관리자·개발자 시험용). 체크하면 목록을 끄고 Fs·N 두 칸을 연다.
- * 처음 열 때는 지금 목록에서 고른 값('3200 Hz + 8192')으로 채운다. 기억하지 않아 새로고침하면 목록으로 돌아간다.
- * START·설정 적용·STOP(normal 복귀 설정)에 쓰인다. 값 검사는 서버가 한다(MEMS Fs는 센서 코드가 있는 값만, N 16~65536).
+ * 센서 수신 모니터(web_ultrasonic, 초음파 전용, 2026-12-02). 예전 monitor-api.js·monitor-draw.js·monitor-db.js를 합쳤다.
+ *
+ * - 연결: 브로커 연결·해제, CSV 저장, 구독 QoS. 서버는 마지막 연결을 기억해 다시 켜지면 그 주소로 다시 연결한다.
+ * - 수신 MAC 칩: 이름·마지막 수신·받은 수. 칩을 누르면 그 MAC 그래프, 체크한 MAC(1대)이 명령 대상.
+ * - 센서 명령: 초음파 MODE 0/1(설정 적용, retain) · 현재 설정 조회(CONFIG ?).
+ * - 표시 이름 저장.
+ * - 그래프: 위 FFT 크기 M, 아래 추정 dB SPL. graph.js(GraphView) 조작·축 고정.
+ * - 연결 중일 때만 1초마다 /api/monitor/state를 부른다(탭이 안 보이면 쉼).
  */
-function syncCustomFsn() {
-  const on = document.querySelector("#customFsn").checked;
-  const box = document.querySelector("#fsnCustom");
-  const select = document.querySelector("#profile");
-  box.hidden = !on;
-  select.disabled = on;
-  if (on) {
-    const match = /^(\d+)\s*Hz\s*\+\s*(\d+)/.exec(select.value || "");
-    const rate = document.querySelector("#customRate");
-    const count = document.querySelector("#customCount");
-    if (match && !rate.value) rate.value = match[1];
-    if (match && !count.value) count.value = match[2];
+const $ = (id) => document.getElementById(id);
+const selectedMacs = new Set();
+let macNames = {};
+let graphDevice = "";
+let monitorLive = false;
+let savedMqttFilled = false;
+let wasLive = null;
+let lastKey = "";
+
+const escapeHtml = (text) => String(text ?? "").replace(/[&<>"']/g, (ch) => (
+  { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]
+));
+
+/* ---------------- 그래프 ---------------- */
+function makeChart(id, yTitle) {
+  const chart = GraphView.chart(id);
+  GraphView.axes(chart, "Frequency (kHz)", yTitle);
+  if (window.SensorTheme) window.SensorTheme.watch(chart);
+  return chart;
+}
+const magChart = makeChart("magChart", "FFT 크기 M (센서 원본)");
+const dbChart = makeChart("dbChart", "추정 dB SPL");
+GraphView.bindAxisBar({ mag: magChart, db: dbChart });
+
+/** 새 데이터를 그리기 전에 확대를 푼다. X·Y 고정을 켠 축은 그 범위를 그대로 둔다. */
+function loosen(target) {
+  const kept = {};
+  ["x", "y"].forEach((axis) => {
+    const locked = axis === "x" ? target.$lockX : target.$lockY;
+    const scale = target.options.scales[axis] || {};
+    if (locked && Number.isFinite(scale.min) && Number.isFinite(scale.max)) kept[axis] = [scale.min, scale.max];
+  });
+  if (typeof target.resetZoom === "function") {
+    try { target.resetZoom("none"); } catch (_error) { /* zoom 플러그인 준비 전 */ }
+  }
+  Object.entries(kept).forEach(([axis, [min, max]]) => {
+    target.options.scales[axis].min = min;
+    target.options.scales[axis].max = max;
+  });
+}
+$("resetZoom").onclick = () => [magChart, dbChart].forEach((chart) => {
+  chart.$lockX = false;
+  chart.$lockY = false;
+  loosen(chart);
+  chart.update("none");
+  $("axisTarget").dispatchEvent(new Event("change"));
+});
+
+/** 서버가 준 최신 스펙트럼을 두 그래프와 정보 칩에 그린다. 같은 수신이면 다시 그리지 않는다(확대 유지). */
+function draw(target, view) {
+  const key = view ? `${target}|${view.received_at}|${view.db_formula}` : "";
+  if (key === lastKey) return;
+  lastKey = key;
+  const pairs = (xs, ys) => (xs || []).map((x, i) => ({ x, y: ys[i] })).filter((p) => p.y != null && Number.isFinite(p.y));
+  magChart.data.datasets = view ? [{ label: `${target} FFT 크기 M`, borderColor: "#c05b13", data: pairs(view.x, view.y) }] : [];
+  dbChart.data.datasets = view ? [{ label: `${target} ${view.db_label}`, borderColor: "#1f77b4", data: pairs(view.x, view.db_y) }] : [];
+  [magChart, dbChart].forEach((chart) => {
+    GraphView.clearPin(chart);
+    loosen(chart);
+    chart.update("none");
+  });
+  const info = $("info");
+  if (!view) {
+    info.textContent = "수신 대기";
+    return;
+  }
+  let top = 0;
+  view.db_y.forEach((value, i) => { if (value > view.db_y[top]) top = i; });
+  const chips = [
+    `${target} · ${String(view.received_at).replace("T", " ").slice(0, 19)}`,
+    `${view.x.length}점 · ${view.x[0]}~${view.x[view.x.length - 1]} kHz`,
+    `최대 ${Number(view.db_y[top]).toFixed(1)} ${view.db_label} @ ${Number(view.x[top]).toFixed(3)} kHz`,
+    view.db_formula,
+  ];
+  info.innerHTML = chips.map((t) => `<span class="info-chip">${escapeHtml(t)}</span>`).join("");
+}
+
+/* ---------------- 연결 ---------------- */
+const ORIGIN_TEXT = { auto: "서버 재시작 후 자동으로 다시 연결", manual: "이 화면에서 연결" };
+function showConnection(data) {
+  const live = !!data.active;
+  const csvBox = $("csvEnabled");
+  const fields = ["host", "port", "topic", "qos"].map((id) => $(id));
+  if (live) {
+    fields[0].value = data.host || "";
+    fields[1].value = data.port || "";
+    fields[2].value = data.topic || "";
+    if (data.qos != null) fields[3].value = String(data.qos);
+    if (typeof data.csv_enabled === "boolean") csvBox.checked = data.csv_enabled;
+  }
+  csvBox.disabled = live;
+  if (!live && wasLive !== false) csvBox.checked = true;
+  wasLive = live;
+  fields.forEach((input) => (input.disabled = live));
+  $("connect").disabled = live;
+  const where = `${data.host}:${data.port}`;
+  const origin = ORIGIN_TEXT[data.origin] ? ` · ${ORIGIN_TEXT[data.origin]}` : "";
+  const status = $("linkStatus");
+  status.className = data.connected ? "pill on" : live ? "pill wait" : "pill off";
+  status.textContent = data.connected
+    ? `CONNECTED ${where} | ${data.messages} packets | CSV ${data.csv_enabled ? `${data.csv_saved} / 오류 ${data.csv_errors}` : "끔"}`
+    : live ? `연결 시도 중 ${where}` : "DISCONNECTED";
+  $("connInfo").textContent = live
+    ? `서버 수신 연결: ${where} · 구독 ${data.topic} (QoS ${data.qos})${origin}. '연결 해제' 전까지는 서버가 다시 켜져도 이 주소로 다시 연결합니다.`
+    : "연결되어 있지 않습니다. 센서 데이터가 저장되지 않습니다. 칸의 값은 마지막으로 연결했던 주소입니다.";
+  if (!live && !savedMqttFilled) fillSavedMqtt();
+}
+
+async function fillSavedMqtt() {
+  savedMqttFilled = true;
+  try {
+    const data = await (await fetch("/api/site/mqtt")).json();
+    const cfg = data.settings || {};
+    if (data.receiver && data.receiver.active) return;
+    if (cfg.host) $("host").value = cfg.host;
+    if (cfg.port) $("port").value = cfg.port;
+    if (cfg.topic) $("topic").value = cfg.topic;
+    if (cfg.qos != null) $("qos").value = String(cfg.qos);
+  } catch (_error) {
+    /* 못 읽으면 칸 기본값 그대로 */
   }
 }
-document.querySelector("#customFsn")?.addEventListener("change", syncCustomFsn);
-document.querySelector("#macs").onchange = (event) => {
-  const input = event.target;
-  if (!input.value) return;
-  if (input.checked) selectedMacs.add(input.value);
-  else selectedMacs.delete(input.value);
-  document.querySelector("#macCount").textContent = `${selectedMacs.size}개 선택`;
-};
-document.querySelector("#selectAll").onclick = () => {
-  document.querySelectorAll("#macs input").forEach((input) => {
-    input.checked = true;
-    selectedMacs.add(input.value);
-  });
-  document.querySelector("#macCount").textContent = `${selectedMacs.size}개 선택`;
-};
-document.querySelector("#clearMacs").onclick = () => {
-  selectedMacs.clear();
-  document.querySelectorAll("#macs input").forEach((input) => { input.checked = false; });
-  document.querySelector("#macCount").textContent = "0개 선택";
-};
 
-/**
- * 브로커에 연결한다(CSV 저장 체크 포함). 서버는 이 주소와 CSV 체크를 기억해 두었다가
- * '연결 해제'를 누르기 전까지는 서버가 다시 켜져도 같은 값으로 다시 연결한다(설정 화면의 수신 MQTT 칸은 없앰).
- */
-document.querySelector("#connect").onclick = async () => {
+$("connect").onclick = async () => {
   const { response, data } = await postJson("/api/monitor/connect", {
-    host: host.value, port: Number(port.value), topic: topic.value,
-    qos: Number(document.querySelector("#qos").value),
-    csv_enabled: document.querySelector("#csvEnabled").checked,
+    host: $("host").value, port: Number($("port").value), topic: $("topic").value,
+    qos: Number($("qos").value), csv_enabled: $("csvEnabled").checked,
   });
   if (!response.ok) alert(data.detail || "연결 실패");
   else if (data.warning) alert(data.warning);
   refresh();
 };
-document.querySelector("#disconnect").onclick = async () => {
+$("disconnect").onclick = async () => {
   if (!confirm("수신을 끊을까요? 끊는 동안 센서 데이터가 저장되지 않고, 서버가 다시 켜져도 자동으로 연결하지 않습니다.")) return;
   const response = await fetch("/api/monitor/disconnect", { method: "POST" });
   const data = await readJson(response).catch(() => ({}));
   if (data.warning) alert(data.warning);
   refresh();
 };
-document.querySelector("#analysis").addEventListener("change", () => {
-  if (ready) pushView().catch((error) => alert(error.message));
-});
-document.querySelector("#resetZoom").onclick = () => {
-  loosen(rawChart);
-  loosen(fftChart);
-  rawChart.update();
-  fftChart.update();
-};
+$("clearLog").onclick = () => fetch("/api/monitor/logs/clear", { method: "POST" }).then(() => refresh());
 
-/** 보고 있는 장치의 SRSS 한계를 저장하고 그래프를 다시 그린다. */
-document.querySelector("#applySrssLimit").onclick = async () => {
-  const device = graphDevice || window._monitorDevice || document.querySelector("#manualMac").value.trim();
-  if (!device) {
-    alert("한계값을 저장할 장치 MAC이 없습니다.");
-    return;
-  }
-  const { response, data } = await postJson("/api/analysis/srss-limit", {
-    device, value: num(srssLimit.value, 4.5),
-  });
-  if (!response.ok) {
-    alert(data.detail || "SRSS 한계값 저장 실패");
-    return;
-  }
-  srssLimit.value = data.value;
-  pushView();
-};
-// 센서 타입 칸을 종류에 맞는 값으로 돌려놓는다(collection이면 PIEZO 3·MEMS 4, normal이면 1·2).
-function setSensorTypeBox(collection) {
-  if (!document.querySelector("#sensorType")) return;
-  sensorType.value = sensor.value === "PIEZO" ? (collection ? "3" : "1") : (collection ? "4" : "2");
-  syncSensorType(false);
+/* ---------------- 수신 MAC ---------------- */
+function renderMacs(devices, arrivals) {
+  $("macs").innerHTML = (devices || []).map((mac) => {
+    const stat = (arrivals || {})[mac] || {};
+    const label = macNames[mac] || "";
+    const name = label ? `<span class="mac-name" title="${escapeHtml(label)}">${escapeHtml(label)}</span>` : "";
+    const when = stat.last ? `<span class="mac-time">${stat.last}</span>` : "";
+    const count = stat.count ? `<span class="mac-count">${stat.count}</span>` : "";
+    return `<label class="mac-chip${label ? " named" : ""}" data-mac="${escapeHtml(mac)}"><input type="checkbox" value="${escapeHtml(mac)}" ${selectedMacs.has(mac) ? "checked" : ""}><span class="mac-addr">${escapeHtml(mac)}</span>${name}${when}${count}</label>`;
+  }).join("") || '<p class="hint">아직 받은 초음파 MAC이 없습니다.</p>';
+  $("macCount").textContent = `${selectedMacs.size}개 선택`;
 }
-// 수신기 V063과 같게(2026-11-23 결정):
-// - START: 센서 타입 칸과 상관없이 collection으로 시작한다(PIEZO 3, MEMS 4). 서버도 같은 값으로 바꿔 보낸다.
-//   보낸 뒤 칸도 3/4로 바꿔 지금 상태를 보이게 한다.
-// - STOP: SENSORTYPE 0 → retain 삭제 → normal(PIEZO 1, MEMS 2). 끝나면 칸을 normal로.
-// - 설정 적용: 고른 값 그대로. 0을 고르면 STOP과 같은 3단계를 밟고 칸을 normal로 돌린다.
-document.querySelector("#start").onclick = async () => {
-  if (await command("start")) setSensorTypeBox(true);
+$("macs").addEventListener("change", (event) => {
+  const input = event.target;
+  if (!input.value) return;
+  if (input.checked) selectedMacs.add(input.value); else selectedMacs.delete(input.value);
+  $("macCount").textContent = `${selectedMacs.size}개 선택`;
+  if (input.checked) {
+    $("nameMac").value = input.value;
+    loadName();
+  }
+  showConfig();
+});
+// 칩의 MAC 글자를 누르면 그 MAC 그래프(체크와 별개).
+$("macs").addEventListener("click", (event) => {
+  const chip = event.target.closest(".mac-chip");
+  if (!chip || event.target.tagName === "INPUT") return;
+  if ($("device").querySelector(`option[value="${CSS.escape(chip.dataset.mac)}"]`)) {
+    $("device").value = chip.dataset.mac;
+    graphDevice = chip.dataset.mac;
+    refresh();
+  }
+});
+$("clearMacs").onclick = () => {
+  selectedMacs.clear();
+  document.querySelectorAll("#macs input").forEach((input) => { input.checked = false; });
+  $("macCount").textContent = "0개 선택";
 };
-document.querySelector("#stop").onclick = async () => {
-  if (await command("stop")) setSensorTypeBox(false);
-};
-syncSensorType(false);
-document.querySelector("#apply").onclick = async () => {
-  const stopping = document.querySelector("#sensorType") && sensorType.value === "0";
-  if ((await command("apply")) && stopping) setSensorTypeBox(false);
-};
-document.querySelector("#query").onclick = () => command("query");
-document.querySelector("#device").onchange = () => { graphDevice = device.value; refresh(); };
 
-/** 고른 RAW가 FFT 후 IFFT로 복원되는지 서버에 묻고 결과 칸을 연다. */
-document.querySelector("#fftCheck").onclick = async () => {
-  const { response, data } = await postJson("/api/monitor/fft-check", { device: graphDevice });
+/** 명령 대상. 체크한 MAC과 직접 입력 MAC을 합친다. */
+function commandTargets() {
+  const checked = [...selectedMacs];
+  const typed = $("manualMac").value.trim();
+  if (typed && !checked.includes(typed)) checked.push(typed);
+  return checked;
+}
+
+/* ---------------- 센서 명령 ---------------- */
+const ULTRA_NOTES = {
+  0: "운영: 60초(1분) 이상 · Rev 2 센서 · 대상 MAC 1대",
+  1: "데이터 수집: 0초 이상 · retain으로 남아 MODE 0을 보낼 때까지 계속 수집 · 대상 MAC 1대",
+};
+function syncUltrasonic() {
+  const mode = $("ultraMode").value;
+  $("ultraCommField").hidden = mode !== "1";
+  $("ultraNote").textContent = ULTRA_NOTES[mode] || "";
+}
+$("ultraMode").addEventListener("change", () => {
+  $("ultraPeriod").value = $("ultraMode").value === "1" ? "0" : "600";
+  syncUltrasonic();
+});
+syncUltrasonic();
+
+/** 초음파 MODE 칸 값(서버 ultrasonic_config가 같은 규칙으로 다시 검사한다). */
+function ultrasonicPayload() {
+  const mode = $("ultraMode").value;
+  const period = $("ultraPeriod").value.trim();
+  if (!/^\d+$/.test(period)) throw new Error("주기는 0 이상의 정수(초)여야 합니다.");
+  if (mode === "0" && Number(period) < 60) throw new Error("운영 모드(MODE 0)는 주기 60초(1분) 이상만 보낼 수 있습니다.");
+  const payload = { MODE: Number(mode) };
+  if (mode === "1") payload.COMMPATH = $("ultraCommpath").value;
+  payload.SENSING_PERIOD = String(Number(period));
+  return payload;
+}
+
+async function command(action) {
+  const macs = commandTargets();
+  if (macs.length !== 1) {
+    alert(macs.length ? "명령은 대상 MAC 1대만 지정하세요." : "체크된 MAC이 없고, 직접 입력한 MAC도 없습니다.");
+    return false;
+  }
+  if (action === "apply") {
+    let payload;
+    try {
+      payload = ultrasonicPayload();
+    } catch (error) {
+      alert(error.message);
+      return false;
+    }
+    const warnings = ["초음파 Rev 2 센서가 맞는지 확인하세요."];
+    if (payload.MODE === 1) warnings.push("MODE 1은 retain으로 남아 끝낼 때까지 계속 수집합니다. 끝낼 때는 MODE 0을 보내세요.");
+    const message = [
+      "작업: 초음파 MODE 설정",
+      `모드: MODE ${payload.MODE} (${payload.MODE === 1 ? "데이터 수집" : "운영"})`,
+      "전송: MQTT QoS=1 / Retain=True (브로커 저장값 변경)",
+      `대상: ${macs[0]}`, "", "실제 JSON:", JSON.stringify(payload), "", ...warnings, "", "이 명령을 전송할까요?",
+    ].join("\n");
+    if (!confirm(message)) return false;
+  } else if (!confirm(`${macs[0]} 주소로 현재 설정 조회를 보낼까요?`)) {
+    return false;
+  }
+  const buttons = [$("apply"), $("query")];
+  buttons.forEach((b) => (b.disabled = true));
+  const { response, data } = await postJson("/api/monitor/command", {
+    action, macs,
+    ultra_mode: $("ultraMode").value, ultra_commpath: $("ultraCommpath").value, ultra_period: $("ultraPeriod").value.trim(),
+  }).finally(() => buttons.forEach((b) => (b.disabled = false)));
   if (!response.ok) {
-    GraphView.showFftCheck(document.querySelector("#fftCheckBox"), {
-      ok: false,
-      message: data.detail || "검증 실패",
-      note: "① 입력 → ② 양측 FFT → ③ 단측 FFT | ② 복소수 FFT → ④ IFFT 복원 · 평균 제거/SRSS/물리단위 보정은 검증 제외",
-    });
+    alert(data.detail || "명령 실패");
+    return false;
+  }
+  $("preview").textContent = `보낸 JSON (${new Date().toTimeString().slice(0, 8)} → ${macs[0]})\n${data.payload || ""}`;
+  refreshNameMacs();
+  return true;
+}
+$("apply").onclick = () => command("apply");
+$("query").onclick = () => command("query");
+
+/** MAC 하나를 체크했으면 그 MAC의 지금 설정(retain)을 아래 칸에 보인다. */
+let lastConfigs = {};
+function showConfig() {
+  const targets = commandTargets();
+  if (targets.length !== 1) return;
+  const config = lastConfigs[targets[0]];
+  if (config) $("preview").textContent = `현재 설정 S/${targets[0]}\n${JSON.stringify(config, null, 2)}`;
+}
+
+/* ---------------- 표시 이름 ---------------- */
+function refreshNameMacs() {
+  const current = $("nameMac").value;
+  const values = [...document.querySelectorAll("#macs input")].map((input) => input.value).filter(Boolean);
+  const manual = $("manualMac").value.trim();
+  if (manual && !values.includes(manual)) values.push(manual);
+  $("nameMac").innerHTML = values.length
+    ? values.map((mac) => `<option value="${escapeHtml(mac)}">${escapeHtml(macNames[mac] ? `${mac} · ${macNames[mac]}` : mac)}</option>`).join("")
+    : '<option value="">MAC 없음</option>';
+  if (values.includes(current)) $("nameMac").value = current;
+}
+async function loadName() {
+  $("nameStatus").textContent = "";
+  if (!$("nameMac").value) {
+    $("deviceName").value = "";
     return;
   }
-  GraphView.showFftCheck(document.querySelector("#fftCheckBox"), data);
+  const response = await fetch(`/api/db/profile?mac=${encodeURIComponent($("nameMac").value)}`);
+  const data = await readJson(response).catch(() => ({}));
+  if (!response.ok) {
+    $("nameStatus").textContent = data.detail || "이름 조회 실패";
+    return;
+  }
+  $("deviceName").value = data.display_name || "";
+}
+$("nameMac").addEventListener("change", () => loadName());
+$("saveDeviceName").onclick = async () => {
+  refreshNameMacs();
+  if (!$("nameMac").value) return alert("이름을 저장할 MAC을 선택하세요.");
+  const { response, data } = await postJson("/api/db/device-name", { mac: $("nameMac").value, display_name: $("deviceName").value.trim() });
+  if (!response.ok) return alert(data.detail || "이름 저장 실패");
+  $("nameStatus").textContent = `${data.mac} 이름을 '${data.display_name}'로 저장했습니다.`;
+  refresh().catch(() => {});
 };
 
-loadDefaults()
-  .catch(() => {})
-  .then(() => pushView())
-  .catch(() => {})
-  .then(() => { ready = true; });
-// 연결 중일 때만 1초마다 최신 파형·로그·MAC 목록을 가져온다.
-// 연결이 끊긴 것을 본 조회 다음부터는 서버를 부르지 않는다.
+/* ---------------- 상태 갱신 ---------------- */
+async function refresh() {
+  const query = graphDevice ? `?device=${encodeURIComponent(graphDevice)}` : "";
+  const data = await (await fetch(`/api/monitor/state${query}`)).json();
+  monitorLive = !!data.connected;
+  macNames = data.names || {};
+  lastConfigs = data.configs || {};
+  showConnection(data);
+  $("csvInfo").textContent = data.csv_dir
+    ? `저장 폴더: ${data.csv_dir}`
+    : "CSV 체크 시 연결 중 수신 데이터를 HEX와 decoded CSV로 저장합니다(DB에는 항상 저장).";
+  const log = $("log");
+  log.textContent = (data.logs || []).join("\n");
+  log.scrollTop = log.scrollHeight;
+  renderMacs(data.devices || [], data.arrivals || {});
+  refreshNameMacs();
+  const box = $("device");
+  const devices = data.graph_devices || [];
+  const previous = box.value;
+  box.innerHTML = '<option value="">최근 수신</option>' + devices.map((id) => `<option value="${escapeHtml(id)}">${escapeHtml(macNames[id] ? `${id} · ${macNames[id]}` : id)}</option>`).join("");
+  box.value = previous && devices.includes(previous) ? previous : "";
+  graphDevice = box.value;
+  draw(data.target, data.latest);
+  showConfig();
+}
+$("device").onchange = () => { graphDevice = $("device").value; refresh(); };
+$("manualMac").addEventListener("input", refreshNameMacs);
+
+refresh().then(() => loadName()).catch(() => {});
+// 연결 중일 때만 1초마다 최신 스펙트럼·로그·MAC 목록을 가져온다(탭이 안 보이면 쉼).
 setInterval(() => {
-  if (monitorLive) refresh().catch(() => {});
+  if (monitorLive && !document.hidden) refresh().catch(() => {});
 }, 1000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden && monitorLive) refresh().catch(() => {}); });

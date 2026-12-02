@@ -11,7 +11,7 @@
  * - GET /api/site/plans → {plans:[{id,name,width,height,image}], placements:[{plan_id,mac,x,y}]}
  *   평면도 한 장에 센서 여러 개, 센서 하나는 평면도 한 장에만(서버가 지킨다). x·y는 0~1 비율.
  * - GET /api/site/status → {receiver, sensors:[{state, state_text, link, alarm, ...}], counts, rules}
- *   state = 하나의 상태(위험 alarm > 미수신 lost > 경고 warn > 지연 late > 주의 caution > 양호 good > 정상 ok > 확인 불가 idle). 아이콘 색은 이것 하나다.
+ *   state = 하나의 상태(위험 alarm > 미수신 lost > 지연 late > 양호 good > 정상 ok > 확인 불가 idle). 아이콘 색은 이것 하나다.
  * - 고른 평면도 탭은 이 브라우저에만 기억한다(localStorage 'site-plan').
  */
 (() => {
@@ -33,40 +33,34 @@
   let draft = null;           // 편집 중 위치(edit 모드에서만)
   let dirty = false;          // draft가 서버 값과 다른지
   let status = null;          // 마지막 상태 응답
-  let focus = "";             // view: 위쪽 요약에서 고른 거르기 "묶음:항목"(예: "vib:alarm"). 빈 값이면 전체
+  let focus = "";             // view: 위쪽 요약에서 고른 거르기 "묶음:항목"(예: "ult:alarm"). 빈 값이면 전체
   let openMac = "";           // 정보 카드가 열린 MAC
   let timer = null;
 
-  // 하나의 상태(아이콘 색). 서버 site_status.STATE_TEXT와 같다(2026-11-23: 끊김 → 미수신, 대기 → 확인 불가,
-  // 진동은 ISO 20816-3 네 구간 양호/주의/경고/위험, 수신 지연은 따로). 정상 = 제때 수신, 판정 기준 없음(초음파. PIEZO는 2026-11-25부터 판정).
+  // 하나의 상태(아이콘 색). 서버 site_status.STATE_TEXT와 같다(web_ultrasonic, 2026-12-02).
+  // 위험 = 마지막 진단모델 추론이 이상, 양호 = 제때 수신 + 마지막 추론 정상, 정상 = 제때 수신(추론 없음).
+  // 진동 구간(주의·경고)은 지웠다.
   const STATES = [
     ["alarm", "위험"],
     ["lost", "미수신"],
-    ["warn", "경고"],
     ["late", "지연"],
-    ["caution", "주의"],
     ["good", "양호"],
     ["ok", "정상"],
     ["idle", "확인 불가"],
   ];
-  // 진동 구간(서버 alarm 값) → 화면 이름·색 키. 'over'만 상태 키가 'alarm'이다.
+  // 추론 판정(서버 alarm 값) → 요약 칩 이름·색 키.
   const ZONES = [
-    ["good", "양호", "good"],
-    ["caution", "주의", "caution"],
-    ["warn", "경고", "warn"],
-    ["over", "위험", "alarm"],
+    ["good", "정상 판정", "good"],
+    ["over", "이상", "alarm"],
   ];
-  const mm = (value) => (value == null ? "-" : String(Math.round(Number(value) * 100) / 100));
-  // 종류 이름(2026-11-23 피드백): MEMS/PIEZO 대신 Type1/2/3.
-  // 번호는 센서 설정 SENSORTYPE(1 = PIEZO, 2 = MEMS)과 맞췄다. 수신 모니터의 '센서 타입 1/2'와 같은 번호라 헷갈리지 않는다.
-  const KIND_TYPE = { PIEZO: "Type1", ADXL: "Type2", ULTRASONIC: "Type3", "": "-" };
-  const KIND_LABEL = { PIEZO: "Type1 진동", ADXL: "Type2 진동", ULTRASONIC: "Type3 초음파", "": "종류 미상" };
-  // 위쪽 요약 묶음: 진동(Type1·Type2, 종류 미상 포함) / 초음파(Type3).
-  const groupOf = (s) => (s.kind === "ULTRASONIC" ? "ult" : "vib");
+  const score = (value) => (value == null ? "-" : Number(value).toFixed(4));
+  // 종류 이름: 초음파는 Type3(예전 진동 Type1·Type2와 같은 번호 체계를 유지).
+  const KIND_TYPE = { ULTRASONIC: "Type3", "": "-" };
+  const KIND_LABEL = { ULTRASONIC: "Type3 초음파", "": "종류 미상" };
+  // 위쪽 요약 묶음: 초음파 하나(web_ultrasonic, 2026-12-02 진동 묶음 삭제).
+  const groupOf = () => "ult";
   // 센서 종류 기호(아이콘 안). 선 그림이라 글자색(currentColor)을 따른다.
   const KIND_ICON = {
-    ADXL: '<path d="M4 12h3l2-6 3 12 3-9 2 3h3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
-    PIEZO: '<circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="2" fill="currentColor"/>',
     ULTRASONIC: '<path d="M8 8a6 6 0 0 0 0 8M12 6a9 9 0 0 0 0 12M16 4a12 12 0 0 0 0 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
     "": '<circle cx="12" cy="12" r="3" fill="currentColor"/>',
   };
@@ -93,9 +87,7 @@
     if (seconds < 5400) return `${Math.round(seconds / 60)}분`;
     return `${(seconds / 3600).toFixed(1)}시간`;
   }
-  /** 목록·카드의 한 줄 글. 수신 정보만 쓴다(2026-11-18 결정).
-   *  진동 수치는 대문에 글로 내지 않는다. 문제가 있으면 색(위험 빨강·경보 주황)으로 알리고,
-   *  정확한 값은 통계 화면에서 본다. */
+  /** 목록·카드의 한 줄 글. 수신 정보만 쓴다. 추론 결과는 카드에서 따로 보인다. */
   function reason(s) {
     switch (s.link) {
       case "lost": return `${ago(s.age_s)}부터 수신 없음`;
@@ -127,6 +119,7 @@
   const STATE_TEXT = Object.fromEntries(STATES);
   // 이름이 없으면 MAC 전체(뒤 몇 자리만 쓰면 312270처럼 겹치는 MAC이 많다).
   const label = (s) => s.name || s.mac;
+  // 서버(/api/site/status, site_rows)가 이름 붙인 초음파 센서만 보낸다(web_ultrasonic, 2026-12-02).
   const sensors = () => (status && status.sensors) || [];
   const sensorBy = (mac) => sensors().find((s) => s.mac === mac);
   const current = () => draft || placements;
@@ -316,9 +309,9 @@
   }
 
   /**
-   * view: 위쪽 요약(2026-11-23 피드백 3번). 진동 / 초음파로 나눠
+   * view: 위쪽 요약(초음파)
    *   [총 N개]  상태 [경보 n · 위험 n]  수신 [정상 n · 이상 n · 확인 불가 n]
-   * - 상태(측정 이상): 진동은 Type1(PIEZO)·Type2(MEMS)를 판정한다(PIEZO는 2026-11-25부터). 초음파는 기준이 없어 '기준 없음'만 표시.
+   * - 상태: 마지막 진단모델 추론(정상 판정 / 이상). 추론이 없는 센서는 세지 않는다.
    * - 수신: 정상 = 제때 받음, 이상 = 지연 + 미수신, 확인 불가 = 수신 꺼짐·측정 중지·데이터 없음·주기 미상.
    * 수신 꺼짐 안내 줄도 여기서 그린다.
    */
@@ -333,8 +326,6 @@
     $("liveDot").className = "live-dot" + (receiver.connected ? " on" : "");
     $("liveDot").title = receiver.connected ? `수신 중 (${receiver.host}:${receiver.port})` : "수신 꺼짐";
     const groups = [
-      // 2026-11-24 피드백: 요약 머리에는 종류(Type1/2/3) 글자를 붙이지 않는다(진동·초음파만).
-      ["vib", "진동"],
       ["ult", "초음파"],
     ];
     $("statusTiles").innerHTML = groups
@@ -345,10 +336,8 @@
         // 상태(측정 판정, 2026-11-23 ISO 20816-3): 양호·주의·경고·위험 개수. 기준이 없는 종류(Type1·Type3)는
         // 판정이 없어 0으로 세지고, 기준이 생기면 서버 alarm 값이 채워져 같은 자리에 그대로 더해진다.
         const hints = {
-          good: "최근 통계 SRSS < 양호 상한(기본 1.4 mm/s)",
-          caution: "양호 상한 ≤ SRSS < 주의 상한(기본 1.4~2.8 mm/s, ISO B 허용)",
-          warn: "주의 상한 ≤ SRSS < 위험 기준(기본 2.8~4.5 mm/s, ISO C 개선)",
-          over: "SRSS ≥ 위험 기준(기본 4.5 mm/s, ISO D 위험)",
+          good: "마지막 진단모델 추론: 점수 < 임계치",
+          over: "마지막 진단모델 추론: 점수 ≥ 임계치",
         };
         const measure = ZONES.map(([zone, text, tone]) =>
           chip(`${key}:${tone}`, text, count((s) => s.alarm === zone), tone, hints[zone])).join("");
@@ -358,7 +347,7 @@
           chip(`${key}:bad`, "이상", count((s) => s.link_group === "bad"), "lost", "수신 지연 또는 미수신") +
           (unknown ? chip(`${key}:unknown`, "확인 불가", unknown, "idle", "수신 꺼짐·측정 중지·데이터 없음·주기 미상") : "");
         const allActive = focus === `${key}:all`;
-        // 한 줄: [진동 총 N개] | 상태 [경보][위험] | 수신 [정상][이상][확인 불가]
+        // 한 줄: [초음파 총 N개] | 상태 [정상 판정][이상] | 수신 [정상][이상][확인 불가]
         return `<div class="sum-card${focus.startsWith(key + ":") ? " focused" : ""}">
           <button type="button" class="sum-head${allActive ? " active" : ""}" data-focus-key="${key}:all" aria-pressed="${allActive}">
             <strong>${name}</strong><span class="sum-total">총 <b>${list.length}</b>개</span></button>
@@ -368,15 +357,14 @@
       })
       .join("");
     const rules = status.rules || {};
-    $("legendInfo").title =
-      "진동(최근 한 시간 통계, Type2 SRSS·Type1 Vrms, mm/s RMS, ISO 20816-3 Group 2 강성 지지 기본값)\n" +
-      "  양호 < 1.4 ≤ 주의 < 2.8 ≤ 경고 < 4.5 ≤ 위험 (MAC마다 설정 > 장치에서 바꿈)\n" +
-      `지연: 원래 수신 간격 + ${rules.grace_s}초를 넘김\n` +
-      `미수신: 원래 수신 간격 ×${rules.late_factor} + ${rules.grace_s}초보다 오래 수신 없음\n` +
-      "정상: 제때 수신 중, 진동 판정 기준 없음(Type3) 또는 통계 전\n" +
-      "확인 불가: 수신 꺼짐·측정 중지·받은 데이터 없음·주기 미상\n" +
-      "Type3(초음파)는 판정 기준이 아직 없다(표시만).\n" +
-      "진동 값은 매시 정각 뒤 자동으로 계산되는 통계(가장 최근 한 시간)입니다.";
+    // web_ultrasonic(2026-12-02): 초음파 기준 안내만. 이상 판정은 AI 추론(진단모델)을 붙인 뒤 채운다.
+    $("legendInfo").title = [
+      `지연: 원래 수신 간격 + ${rules.grace_s}초를 넘김`,
+      `미수신: 원래 수신 간격 ×${rules.late_factor} + ${rules.grace_s}초보다 오래 수신 없음`,
+      "정상: 제때 수신 중",
+      "확인 불가: 수신 꺼짐·측정 중지·받은 데이터 없음·주기 미상",
+      "초음파 이상 판정은 아직 없다(AI 추론 연동 예정).",
+    ].join("\n");
   }
 
   /** 평면도 아래 범례: 상태 색, 배터리 부족 표시, 센서 종류 기호. 한 번만 그린다. */
@@ -385,7 +373,7 @@
     if (!box || box.dataset.ready) return;
     box.dataset.ready = "1";
     const states = STATES.map(([key, text]) => `<span class="state-${key}"><i></i>${text}</span>`).join("");
-    const kinds = ["PIEZO", "ADXL", "ULTRASONIC"]
+    const kinds = ["ULTRASONIC"]
       .map((kind) => `<span class="legend-kind"><svg viewBox="0 0 24 24" aria-hidden="true">${KIND_ICON[kind]}</svg>${KIND_LABEL[kind]}</span>`)
       .join("");
     box.insertAdjacentHTML("afterbegin",
@@ -399,7 +387,7 @@
     tabs.innerHTML = plans
       .map((p) => {
         const here = current().filter((x) => x.plan_id === p.id).map((x) => sensorBy(x.mac)).filter(Boolean);
-        const badges = ["alarm", "lost", "warn", "late"]
+        const badges = ["alarm", "lost", "late"]
           .map((key) => {
             const count = here.filter((s) => s.state === key).length;
             return count ? `<span class="tab-badge state-${key}" title="${STATES.find((x) => x[0] === key)[1]}">${count}</span>` : "";
@@ -580,18 +568,13 @@
       return;
     }
     openMac = mac;
-    // 진동 측정 이상(경보·위험)이면 수치 대신 통계로 가는 안내만 둔다.
-    // 통계 화면에서 이 MAC 줄을 강조해 연다. 주소에 MAC을 남기지 않으려고 링크에는 data-focus만 두고
-    // 누를 때 sessionStorage('dashboard-focus')에 넣는다(아래 card click). 통계 화면이 한 번 읽고 지운다.
-    const dashLink = "/dashboard";
-    // 진동 구간 안내(2026-11-23): 위험·경고·주의일 때만. 수치는 통계 화면에서 본다.
-    const z = s.zones || {};
-    const vibration = s.alarm === "over" ? `진동 위험 · 위험 기준 ${mm(z.limit)} mm/s 이상`
-      : s.alarm === "warn" ? `진동 경고 · ${mm(z.caution)} mm/s 이상`
-        : s.alarm === "caution" ? `진동 주의 · ${mm(z.good)} mm/s 이상` : "";
-    const vibrationState = { over: "alarm", warn: "warn", caution: "caution" }[s.alarm] || s.state;
+    // 마지막 진단모델 추론(web_ultrasonic, 2026-12-02). 이상이면 빨간 줄, 정상이면 초록 줄. 누르면 진단모델로 간다.
+    const ai = s.ai;
+    const aiText = ai
+      ? `${ai.anomaly ? "이상" : "정상"} · 점수 ${score(ai.score)} / 임계치 ${score(ai.threshold)} · ${esc(ai.model)} · ${esc(String(ai.packet_at || "").replace("T", " ").slice(5, 16))} 데이터`
+      : "";
     const interval = s.interval_s == null ? "모름" : `${span(s.interval_s)} (${esc(s.interval_source)})`;
-    const config = s.config_type == null ? "-" : `SENSORTYPE ${esc(s.config_type)}${s.config_period != null ? ` · 주기 ${esc(s.config_period)}초` : ""}`;
+    const config = s.config_mode == null ? "-" : `MODE ${esc(s.config_mode)}${s.config_period != null ? ` · 주기 ${esc(s.config_period)}초` : ""}`;
     card.innerHTML = `
       <div class="card-head">
         ${iconHtml(s, " card-icon")}
@@ -601,7 +584,7 @@
       </div>
       ${photoHtml(s)}
       <div class="card-state state-${s.state}"><span class="state-chip">${esc(s.state_text)}${lasting(s) ? ` · ${lasting(s)}` : ""}</span>${esc(reason(s))}</div>
-      ${vibration ? `<a class="card-alert state-${vibrationState}" href="${dashLink}" data-focus="${esc(s.mac)}">${vibration} · 통계에서 확인 →</a>` : ""}
+      ${aiText ? `<a class="card-alert state-${ai.anomaly ? "alarm" : "good"}" href="/model" data-analyze="${esc(s.mac)}" data-kind="${esc(s.kind)}">진단 ${aiText} →</a>` : ""}
       <dl>
         <dt>마지막 수신</dt><dd>${s.last_at ? `${ago(s.age_s)} <small>${esc(s.last_at.replace("T", " ").slice(0, 19))}</small>` : "-"}</dd>
         <dt>배터리</dt><dd>${batteryHtml(s, true) || "-"}${s.battery_state === "low" ? ' <b class="battery-warn">부족</b>' : ""}</dd>
@@ -617,8 +600,7 @@
       </details>
       ${historyHtml(s.mac)}
       <div class="card-links">
-        <a class="card-analyze" href="/studio" data-analyze="${esc(s.mac)}" data-kind="${esc(s.kind)}">자세히 보기 →</a>
-        <a href="${dashLink}" data-focus="${esc(s.mac)}">통계 보기</a>
+        <a class="card-analyze" href="/model" data-analyze="${esc(s.mac)}" data-kind="${esc(s.kind)}">진단모델에서 보기 →</a>
       </div>`;
     card.hidden = false;
     // 아이콘 옆에 띄운다. 화면 밖으로 나가면 안쪽으로 당긴다.
@@ -645,20 +627,12 @@
   if (card) {
     card.addEventListener("click", (event) => {
       if (event.target.closest(".card-close")) hideCard();
-      const link = event.target.closest("[data-focus]");
-      if (link) {
-        try {
-          sessionStorage.setItem("dashboard-focus", link.dataset.focus);
-        } catch (_) {
-          /* 저장이 막혀도 통계 화면은 열린다(강조만 빠짐) */
-        }
-      }
-      // '자세히 보기'(2026-11-23 피드백): 센서 데이터 분석(/studio)으로 가서 그 센서 종류·MAC을 고르고
-      // 조회까지 자동으로 한다. 주소에 MAC을 남기지 않게 sessionStorage('studio-focus')로 한 번만 넘긴다(db.js가 읽고 지움).
+      // '자세히 보기': web_ultrasonic(2026-12-02)은 진단모델(/model)로 가서 그 센서를 고르고 수신 목록을 조회한다
+      // (센서 데이터 분석 화면은 메뉴에서 뺐다). 주소에 MAC을 남기지 않게 sessionStorage('model-focus')로 한 번만 넘긴다(model.js가 읽고 지움).
       const analyze = event.target.closest("[data-analyze]");
       if (analyze) {
         try {
-          sessionStorage.setItem("studio-focus", JSON.stringify({ mac: analyze.dataset.analyze, kind: analyze.dataset.kind }));
+          sessionStorage.setItem("model-focus", JSON.stringify({ mac: analyze.dataset.analyze, kind: analyze.dataset.kind }));
         } catch (_) {
           /* 저장이 막히면 분석 화면은 열리고 자동 조회만 빠진다 */
         }

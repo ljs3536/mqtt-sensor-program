@@ -845,3 +845,14 @@ body.layout-pin .packet-info .info-chip { flex: 0 0 auto; white-space: nowrap; }
   background: #fff4df; color: #7d3600; border: 1px solid #e4ad58; border-radius: 5px; padding: 6px 8px;
 }
 
+
+/* web_ultrasonic(2026-12-02): 수신 모니터는 초음파 스펙트럼 한 장만 그린다(FFT 칸 숨김). */
+.grid.one { grid-template-columns: 1fr; }
+/* COMMPATH 칸은 MODE 1일 때만 보인다. .cmd-grid label의 display가 hidden을 덮지 않게 한다. */
+.mon-cmd .cmd-grid [hidden] { display: none !important; }
+.mon-cmd .ultra-note { grid-column: 1 / -1; margin: 0; }
+/* 초음파 dB SPL 환산 설정(2026-12-02, 분석 화면 설정 서랍) */
+.ultra-db label { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; }
+.ultra-db textarea { width: 100%; box-sizing: border-box; font-family: ui-monospace, Consolas, monospace; font-size: 12px; resize: vertical; }
+.ultra-db #ultraDbNote[data-tone="bad"] { color: #dc2626; }
+.ultra-db #ultraDbNote[data-tone="ok"] { color: #15803d; }

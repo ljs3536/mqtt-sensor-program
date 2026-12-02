@@ -8,7 +8,7 @@ AI로 이상 여부를 판정하는 기능은 추가 예정이다.
 | 폴더         | 역할                                                 |
 | ------------ | ---------------------------------------------------- |
 | `web_db/`    | 센서 웹 서버 (운영 중)                               |
-| `ai_server/` | AI 판정 서버 (LDMS에서 가져옴, 웹과 붙이는 중)       |
+| `ai_server/` | AI 판정 서버                                         |
 | `program/`   | 데스크톱 프로그램 (PySide6 창 프로그램, 개발·검증용) |
 
 ## 1. 폴더
@@ -29,17 +29,15 @@ AI로 이상 여부를 판정하는 기능은 추가 예정이다.
 
 MEMS 보정 JSON 두 개는 웹이 읽고 쓰는 파일이다. 로컬 실행 때는 여기 있는 파일을 쓰고, Docker에서는 `/data`의 파일을 쓴다(없으면 이 파일이 기본값).
 
-### `ai_server/` — AI 판정 서버 (FastAPI, 기본 포트 8000, torch CPU)
+### `ai_server/` — AI 판정 서버 (FastAPI, 기본 포트 8000, torch CPU, 초음파 전용)
 
-| 파일·폴더                                                                             | 내용                                                              |
-| ------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| `fast_server.py`                                                                      | 진입점. API마다 워커 프로세스 묶음을 띄워 JSON 한 줄씩 주고받는다 |
-| `test_vibe_…` / `update_vibe_…`                                                       | 진동 판정 / 학습 (`/vibe/infer`, `/vibe/update`)                  |
-| `test_ultrasonic_…` / `update_UltraSonic_…`                                           | 초음파 판정 / 학습 (`/infer`, `/update`)                          |
-| `diag_train` / `diag_infer`                                                           | 진단 (`/diag/train`, `/diag/infer`)                               |
-| `model_*.py`, `hoko_field.py`, `dataset.py`, `loss.py`, `taug.py`, `diag_spectrum.py` | 위 워커가 쓰는 모델·도구                                          |
-| `requirements.txt`                                                                    | AI 서버 패키지 (버전 고정)                                        |
-| `.venv/`                                                                              | AI 서버 전용 가상환경 (git에 안 올림)                             |
+| 파일·폴더                                                     | 내용                                                              |
+| ------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `fast_server.py`                                              | 진입점. API마다 워커 프로세스 묶음을 띄워 JSON 한 줄씩 주고받는다 |
+| `test_ultrasonic_…` / `update_UltraSonic_…`                   | 초음파 판정 / 학습 (`/infer`, `/update`)                          |
+| `model_ultrasonic_cnn.py`, `dataset.py`, `loss.py`, `taug.py` | 위 워커가 쓰는 모델·도구                                          |
+| `requirements.txt`                                            | AI 서버 패키지 (버전 고정)                                        |
+| `.venv/`                                                      | AI 서버 전용 가상환경 (git에 안 올림)                             |
 
 ### `program/` — 데스크톱 프로그램 (최신 버전만 둔다)
 

@@ -1,4 +1,4 @@
-"""브라우저로 보내기 전에 그래프 점을 줄인다. 계산이 끝난 배열만 대상으로 한다."""
+"""화면으로 보내는 곡선 줄이기(봉우리 보존 솎기·반올림). web_ultrasonic 수신 모니터가 쓴다."""
 
 from __future__ import annotations
 
@@ -83,70 +83,3 @@ def _pack_pair(x_values, y_values):
         return [], []
     index = _envelope_index(y_data[:count])
     return _take(x_data[:count], index, x_axis=True), _take(y_data[:count], index)
-
-
-def _pack_curves(curves):
-    """곡선 계산 결과를 브라우저 그래프 JSON으로 맞춘다."""
-    packed = {
-        "kind": curves["kind"],
-        "x_label": curves.get("x_label") or "",
-        "y_label": curves.get("y_label") or "",
-        "fft_x_label": curves.get("fft_x_label") or "",
-        "fft_label": curves.get("fft_label") or "",
-        "info": curves.get("info") or "",
-        "formula": curves.get("formula") or "",
-        # Window 보정 모드와 실제 곱해진 보정계수 문구(서랍의 선택 상자 옆에 보인다).
-        "window_correction": curves.get("window_correction") or "",
-        "window_factor": curves.get("window_factor") or "",
-        "avg_status": curves.get("avg_status") or "",
-        "rotation": curves.get("rotation") or "",
-        "fft_log_x": bool(curves.get("fft_log_x")),
-        "fft_log_y": bool(curves.get("fft_log_y")),
-        "series": {},
-        "fft": {},
-    }
-    def _pack_trace(item):
-        """SRSS·gN·한계선 곡선 하나의 점을 줄여 JSON에 넣을 수 있게 만든다. 곡선이 없으면 None."""
-        if not item:
-            return None
-        freq, amp = _pack_pair(item.get("f"), item.get("y"))
-        return {
-            "ok": bool(item.get("ok")),
-            "text": item.get("text") or "",
-            "unit": item.get("unit") or "",
-            "device": item.get("device") or "",
-            "level": None if item.get("level") is None else float(item["level"]),
-            "value": None if item.get("value") is None else float(item["value"]),
-            "f": freq,
-            "y": amp,
-        }
-    for key in ("srss", "gn", "srss_limit"):
-        packed_trace = _pack_trace(curves.get(key))
-        if packed_trace:
-            packed[key] = packed_trace
-    # PSD 모드 결과 칸(합성 SRSS, 한계값, 판정, 연산 단계). 곡선은 위 fft/gn에 들어 있다.
-    psd = curves.get("psd")
-    if psd:
-        packed["psd"] = {
-            "on": True,
-            "srss": psd.get("srss") or "",
-            "limit": psd.get("limit") or "",
-            "judgement": psd.get("judgement") or "",
-            "state": psd.get("state") or "none",
-            "steps": psd.get("steps") or "",
-            "title": psd.get("title") or "",
-            "error": psd.get("error") or "",
-            "unit": psd.get("unit") or "",
-            "level": psd.get("level"),
-            "axis_rms": {k: float(v) for k, v in (psd.get("axis_rms") or {}).items()},
-        }
-    if curves["kind"] == "spectrum":
-        packed["x"], packed["y"] = _pack_pair(curves.get("x"), curves.get("y"))
-        return packed
-    for axis, series in (curves.get("series") or {}).items():
-        t_values, y_values = _pack_pair(series["t"], series["y"])
-        packed["series"][axis] = {"t": t_values, "y": y_values}
-    for axis, series in (curves.get("fft") or {}).items():
-        f_values, y_values = _pack_pair(series["f"], series["y"])
-        packed["fft"][axis] = {"f": f_values, "y": y_values}
-    return packed

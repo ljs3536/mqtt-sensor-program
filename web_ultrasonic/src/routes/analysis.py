@@ -1,53 +1,27 @@
-"""/api/analysis. 그래프 기본값, g/LSB, SRSS 한계."""
+"""/api/analysis. 초음파 추정 dB SPL 환산 설정(web_ultrasonic).
+
+2026-12-02 정리: 진동 그래프 기본값·g/LSB·MEMS 보정·SRSS 한계 API를 지웠다. 주소는 예전과 같게 둔다.
+"""
 
 from fastapi import APIRouter, HTTPException
 
-from web_ultrasonic.src import analysis as curves
-from web_ultrasonic.src import core as gen
+from web_ultrasonic.src import ultrasonic_db
+from web_ultrasonic.src.runtime import store
 
 router = APIRouter()
 
 
-@router.get("/api/analysis/srss-limit")
-def read_srss_limit(device: str = ""):
-    """장치 SRSS 한계선을 읽는다."""
-    return {"device": gen.srss_limit_key(device), "value": gen.srss_limit_get(device)}
+@router.get("/api/analysis/ultrasonic-db")
+def read_ultrasonic_db():
+    """초음파 추정 dB SPL 설정(기준 상수, 주파수 보정 점)과 기본값."""
+    return {"config": ultrasonic_db.load(store), "default": ultrasonic_db.default_config()}
 
 
-@router.post("/api/analysis/srss-limit")
-async def write_srss_limit(body: dict):
-    """장치 SRSS 한계선을 저장한다."""
+@router.post("/api/analysis/ultrasonic-db")
+def write_ultrasonic_db(body: dict):
+    """초음파 추정 dB SPL 설정을 저장한다. 본문: {"config": {"offset_db": 63.4, "corrections": [[kHz, dB], ...]}}.
+    잘못되면 400(이유). 저장 뒤부터 수신 모니터·진단모델 화면의 dB 그래프에 바로 쓰인다."""
     try:
-        value = gen.srss_limit_save(body.get("device"), body.get("value"))
-    except Exception as exc:
+        return {"config": ultrasonic_db.save(store, body.get("config") or body)}
+    except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    return {"device": gen.srss_limit_key(body.get("device")), "value": value}
-
-
-@router.get("/api/analysis/defaults")
-def analysis_defaults():
-    """그래프 옵션 기본값을 돌려준다."""
-    return curves.default_options()
-
-
-@router.post("/api/analysis/mems-scale")
-async def save_mems_scale(body: dict):
-    """화면에서 바꾼 g/LSB를 저장한다."""
-    try:
-        value = float(body.get("g_per_lsb"))
-        gen.save_mems_g_per_lsb(value)
-    except Exception as exc:
-        raise HTTPException(400, str(exc)) from exc
-    return {"g_per_lsb": value}
-
-
-@router.post("/api/analysis/mems-correction")
-async def save_mems_correction(body: dict):
-    """화면에서 바꾼 MEMS 주파수·감도 보정을 저장한다."""
-    try:
-        saved = gen.save_mems_correction(body.get("correction") or body)
-    except Exception as exc:
-        raise HTTPException(400, str(exc)) from exc
-    return {"correction": saved}
-
-

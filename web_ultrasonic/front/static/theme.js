@@ -93,7 +93,9 @@
 
   /** 차트가 다시 그려질 때마다 테마 색을 입힌다. */
   function watch(chart) {
-    if (!chart || chart.__themePaint) return;
+    // 진단모델 화면(model.html)은 <canvas id="rawChart">가 있어 전역 rawChart가 Chart가 아니라 캔버스 요소다(2026-12-02).
+    // update가 없는 것은 Chart가 아니므로 건너뛴다.
+    if (!chart || chart.__themePaint || typeof chart.update !== "function") return;
     charts.push(chart);
     var update = chart.update.bind(chart);
     chart.update = function () {
