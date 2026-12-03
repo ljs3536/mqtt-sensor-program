@@ -42,7 +42,7 @@
 | 장치·수신·설정 | `device` | 센서 MAC 명부. 표시 이름·위치·화면 표시·실시간 적용 모델, 마지막 수신 정보 | MAC당 1행 |
 | 장치·수신·설정 | `packet` | 초음파 수신 원본(1,292바이트 H 프레임 HEX). 지우지 않는다 | 패킷당 1행 |
 | 장치·수신·설정 | `sensor_config` | MAC별 마지막 설정 JSON(웹이 보낸 MODE 명령 + `S/#` retain 수신) | MAC당 1행 |
-| 장치·수신·설정 | `app_setting` | 전역 JSON 설정(`mqtt`, `ultrasonic_db`, `auto_infer`) | 키당 1행 |
+| 장치·수신·설정 | `app_setting` | 전역 JSON 설정(`mqtt`, `ultrasonic_db`, `auto_infer`, `ultra_collect_pending`) | 키당 1행 |
 | 진단모델·추론 | `ai_model` | 진단모델(공용 `default` 1건 + 센서별 학습 모델) | 모델당 1행 |
 | 진단모델·추론 | `ai_model_packet` | 모델 학습에 쓴 `packet.id` | (모델, 패킷)당 1행 |
 | 진단모델·추론 | `ai_infer` | 추론 결과. 실시간(`auto`)과 테스트(`manual`)를 함께 둔다 | 추론 1회당 1행 |
@@ -164,6 +164,7 @@ erDiagram
 | `mqtt` | `{"host", "port", "topic", "qos", "csv", "auto"}` | 없음 | 수신 모니터의 마지막 연결. `auto=true`면 서버를 다시 켤 때 자동으로 다시 연결 |
 | `ultrasonic_db` | `{"offset_db": 63.4, "corrections": [[kHz, dB], ...]}` | 63.4 + Knowles NM 13점 | 추정 dB SPL 기준 상수와 주파수 보정(kHz 순, 직선 보간). 바뀌면 통계 전체 재집계 |
 | `auto_infer` | `{"enabled": true}` | `true` | 실시간 자동 추론 전체 ON/OFF |
+| `ultra_collect_pending` | `{MAC: {"since", "packets", "source", "payload"}}` | `{}` | 수집(MODE 1) retain 자동 삭제 대기(2026-12-03). 그 MAC 데이터 2건을 받으면 retain을 지우고 항목을 뺀다. MODE 0·retain 삭제 시 해제 |
 
 예전 web_db DB에는 다른 키(통계 기준 등)가 남아 있을 수 있다. 읽지 않을 뿐 지우지 않는다.
 

@@ -14,6 +14,8 @@ const OVERLAY_MAX = 8;   // 데이터 확인 겹쳐 그리기 최대 건수
 const BATCH_MAX = 200;   // 추론 테스트 체크한 데이터 추론 최대 건수
 const TRAIN_MAX = 500;   // 서버 MAX_TRAIN_PACKETS와 같다
 const COLORS = ["#2563eb", "#16a34a", "#9333ea", "#0891b2", "#ca8a04", "#db2777", "#4b5563", "#65a30d"];
+const MAIN_COLOR = "#c05b13"; // 체크하지 않은 '지금 데이터' 선 색(아래 redraw 설명)
+const lineColor = new Map();  // packet id → 지금 데이터 확인 그래프에 그린 선 색(체크 칸에도 칠함)
 const app = { tab: "data", devices: [], cache: new Map(), fresh: new Set(), stop: false, models: [], modelId: null, detail: null, testModels: [] };
 
 /* ---------------- 공통 ---------------- */
@@ -128,6 +130,86 @@ async function packetData(id) {
 }
 const curve = (data, ys) => data.freq_khz.map((x, i) => ({ x, y: ys[i] })).filter((p) => p.y != null && Number.isFinite(p.y));
 
+/* ---------------- 그래프 크게 보기 (2026-12-03) ----------------
+ * 탭마다(데이터 확인, 추론 테스트) 두 가지를 둔다. 상태는 브라우저(localStorage)에 탭별로 기억한다.
+ * 1) '목록 좁게'(창 모양 ‹ 아이콘, 좁힌 뒤에는 › 아이콘): 왼쪽 조회·목록 칸을 좁혀(.two-col.narrow) 그래프를 가로로 넓힌다. 목록 선택·체크·페이지는 그대로 쓴다.
+ *    조회 칸은 센서만 남고, 표는 덜 중요한 열(.wide-only)을 숨긴다. 조건을 고칠 때는 '목록 넓게'로 돌아간다.
+ * 2) 그래프 접기: 그래프 제목 줄 오른쪽 ∧ 아이콘(접은 뒤에는 ∨)으로 FFT 크기 M 또는 추정 dB SPL 하나를 접으면, 남은 그래프가 세로로 커진다(.plot.big).
+ * 바뀐 뒤에는 캔버스 크기를 다시 재야(chart.resize) 그래프가 새 칸에 맞는다.
+ */
+/** 레이아웃 버튼 아이콘(글자 없이 아이콘만, 뜻은 마우스를 올리면 나오는 title로 알려 준다). 색은 currentColor라 테마를 따른다. */
+const ICON = (() => {
+  const svg = (body) => `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+  // 왼쪽 칸이 있는 창 모양 + 화살표: 화살표가 왼쪽(‹)이면 목록을 좁히고, 오른쪽(›)이면 넓힌다.
+  const frame = '<rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><line x1="6" y1="2.5" x2="6" y2="13.5"/>';
+  return {
+    listNarrow: svg(`${frame}<polyline points="11.2,5.6 8.8,8 11.2,10.4"/>`),
+    listWide: svg(`${frame}<polyline points="8.8,5.6 11.2,8 8.8,10.4"/>`),
+    fold: svg('<polyline points="4,10 8,6 12,10"/>'),    // ∧ 접기
+    unfold: svg('<polyline points="4,6 8,10 12,6"/>'),   // ∨ 펼치기
+  };
+})();
+
+/** 아이콘만 있는 버튼의 설명: 마우스 툴팁(title)과 화면 낭독기(aria-label)에 같은 글을 넣는다. */
+function setTip(button, text) {
+  button.title = text;
+  button.setAttribute("aria-label", text);
+}
+
+function bindLayout(tab, panel, charts, buttonHost) {
+  const key = `model-layout-${tab}`;
+  const grid = panel.querySelector(".two-col");
+  const cards = charts.map((chart) => chart.canvas.closest(".chart-card"));
+  let state = { narrow: false, folded: [] };
+  try { state = { ...state, ...JSON.parse(localStorage.getItem(key) || "{}") }; } catch (_error) { /* 기본값 */ }
+  const save = () => { try { localStorage.setItem(key, JSON.stringify(state)); } catch (_error) { /* 무시 */ } };
+
+  const narrowBtn = document.createElement("button");
+  narrowBtn.type = "button";
+  narrowBtn.className = "secondary layout-btn";
+  buttonHost.prepend(narrowBtn);
+
+  const foldBtns = cards.map((card, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "secondary fold-btn";
+    (card.querySelector(".chart-head-row") || card.querySelector("h2")).append(button);
+    button.addEventListener("click", () => {
+      const folded = new Set(state.folded);
+      if (folded.has(index)) folded.delete(index); else folded.add(index);
+      state.folded = [...folded];
+      save();
+      apply();
+    });
+    return button;
+  });
+
+  function apply() {
+    grid.classList.toggle("narrow", !!state.narrow);
+    narrowBtn.innerHTML = state.narrow ? ICON.listWide : ICON.listNarrow;
+    setTip(narrowBtn, state.narrow ? "목록 넓게: 조회 조건과 표의 모든 열을 다시 보입니다" : "목록 좁게: 왼쪽 조회·목록을 좁혀 그래프를 가로로 넓힙니다(목록 선택은 그대로)");
+    const folded = new Set(state.folded);
+    cards.forEach((card, index) => {
+      card.classList.toggle("folded", folded.has(index));
+      foldBtns[index].innerHTML = folded.has(index) ? ICON.unfold : ICON.fold;
+      setTip(foldBtns[index], folded.has(index) ? "펼치기: 이 그래프를 다시 보입니다" : "접기: 이 그래프를 접고 남은 그래프를 크게 봅니다");
+    });
+    // 펼친 그래프가 하나뿐이면 그 그래프를 세로로 크게
+    const open = cards.filter((_card, index) => !folded.has(index));
+    cards.forEach((card) => card.querySelector(".plot").classList.toggle("big", open.length === 1 && open[0] === card));
+    requestAnimationFrame(() => charts.forEach((chart) => chart.resize()));
+  }
+  narrowBtn.addEventListener("click", () => { state.narrow = !state.narrow; save(); apply(); });
+  apply();
+}
+
+{
+  const dataPanel = document.querySelector('[data-panel="data"]');
+  const inferPanel = document.querySelector('[data-panel="infer"]');
+  bindLayout("data", dataPanel, [magChart, dbChart], dataPanel.querySelector(".graph-card .axis-row"));
+  bindLayout("infer", inferPanel, [testMagChart, testDbChart], inferPanel.querySelector(".graph-card .select-bar"));
+}
+
 /* ---------------- 조회 폼 + 수신 목록 부품 ---------------- */
 /**
  * prefix로 화면 요소를 찾는다: {p}Form·{p}Sensor·{p}Start·{p}End·{p}Analyzed·{p}Anomaly·{p}ScoreMin·{p}ScoreMax·
@@ -200,9 +282,22 @@ function PacketList(p, opts) {
         changed();
       });
     });
+    paint();
     syncAll();
   }
   list.render = render;
+  /** 체크 칸에 그 데이터의 그래프 선 색을 칠한다(opts.rowColor(id) → 색 또는 null). 표를 다시 만들지 않고 칸만 바꾼다. */
+  function paint() {
+    if (!opts.rowColor) return;
+    el("Body").querySelectorAll("tr[data-id]").forEach((tr) => {
+      const cell = tr.firstElementChild;
+      const color = opts.rowColor(Number(tr.dataset.id));
+      cell.style.background = color || "";
+      cell.style.boxShadow = color ? "inset 0 0 0 2px rgba(255, 255, 255, 0.55)" : "";
+      cell.title = color ? "그래프의 이 데이터 선 색" : "";
+    });
+  }
+  list.paint = paint;
   /** 머리 체크박스: 조회 결과 전체가 체크돼 있으면 ✓, 일부면 −. */
   function syncAll() {
     const ids = list.resultIds.map(([id]) => id);
@@ -262,14 +357,15 @@ const dList = PacketList("d", {
   colspan: 6,
   columns: (r) => {
     const analyzed = r.score != null;
-    return `<td title="${esc(r.model_name || "")}">${analyzed ? esc(r.model_name || "-") : "-"}</td>
+    return `<td class="wide-only" title="${esc(r.model_name || "")}">${analyzed ? esc(r.model_name || "-") : "-"}</td>
       <td class="${analyzed && r.anomaly ? "abnormal" : ""}">${analyzed ? fmt(r.score) : "-"}</td>
-      <td>${analyzed ? fmt(r.threshold) : "-"}</td>
+      <td class="wide-only">${analyzed ? fmt(r.threshold) : "-"}</td>
       <td>${analyzed ? verdictHtml(r.anomaly) : '<span class="chart-note">추론 전</span>'}</td>`;
   },
   onActivate: () => redraw(),
   onChange: () => { if ($("overlayChecked").checked) redraw(); },
   onSensor: () => { showSensorNote(); redraw(); },
+  rowColor: (id) => lineColor.get(id) || null,
 });
 
 /** 센서 아래 안내: 이 센서의 실시간 자동 추론 모델. */
@@ -310,13 +406,37 @@ $("resetZoom").onclick = () => [magChart, dbChart].forEach((chart) => {
   $("axisTarget").dispatchEvent(new Event("change"));
 });
 
-/** 지금 데이터(굵은 선) + 겹쳐 그리기를 켰으면 체크한 데이터(최대 8건). */
+/*
+ * 겹쳐 그리기 선 색(2026-12-03): 데이터마다 색을 '고정'한다.
+ * - 예전에는 그릴 때 목록 순서(0, 1, 2…)로 색을 매겨, 하나를 빼거나 지금 데이터를 바꾸면 나머지 색이 밀려 바뀌었다.
+ * - 이제 체크해서 그려진 데이터는 처음 받은 색을 체크를 풀 때까지 그대로 쓴다. 새로 그리는 데이터는 비어 있는 색 중 앞의 것.
+ * - 체크하지 않은 '지금 데이터'(목록에서 누른 줄)는 MAIN_COLOR(주황) 굵은 선. 체크도 했으면 자기 색으로 굵게.
+ * - 수신 목록의 체크 칸에 같은 색을 칠한다(PacketList opts.rowColor). 그래프에 없는 줄(겹쳐 그리기 꺼짐, 8건 초과)은 칠하지 않는다.
+ */
+/** 이번에 그릴 체크 데이터 checkedIds에 색을 준다. 이미 색이 있으면 그대로, 빠진 데이터의 색은 돌려받는다. */
+function assignColors(checkedIds, activeId) {
+  const keep = new Set(checkedIds);
+  [...lineColor.keys()].forEach((id) => { if (!keep.has(id)) lineColor.delete(id); });
+  const used = new Set(lineColor.values());
+  checkedIds.forEach((id) => {
+    if (lineColor.has(id)) return;
+    const color = COLORS.find((c) => !used.has(c)) || COLORS[lineColor.size % COLORS.length];
+    lineColor.set(id, color);
+    used.add(color);
+  });
+  if (activeId && !lineColor.has(activeId)) lineColor.set(activeId, MAIN_COLOR);
+}
+
+/** 지금 데이터(굵은 선) + 겹쳐 그리기를 켰으면 체크한 데이터(체크한 순서로 최대 8건). */
 async function redraw() {
+  const active = dList.activeId;
+  const checkedIds = $("overlayChecked").checked ? [...dList.checked.keys()].slice(0, OVERLAY_MAX) : [];
+  // 색은 지금 데이터를 빼고 매긴다(MAIN_COLOR 자리를 체크 데이터 색이 차지하지 않게). 지금 데이터도 체크했으면 자기 색.
+  assignColors(checkedIds, active);
   const ids = [];
-  if (dList.activeId) ids.push(dList.activeId);
-  if ($("overlayChecked").checked) {
-    [...dList.checked.keys()].filter((id) => id !== dList.activeId).slice(0, OVERLAY_MAX).forEach((id) => ids.push(id));
-  }
+  if (active) ids.push(active);
+  checkedIds.filter((id) => id !== active).forEach((id) => ids.push(id));
+  dList.paint();
   if (!ids.length) {
     magChart.data.datasets = [];
     dbChart.data.datasets = [];
@@ -333,15 +453,20 @@ async function redraw() {
   }
   const unit = currentMagUnit();
   const meta = applyMagUnitMeta(unit);
-  const style = (data, index, base) => {
-    const main = data.id === dList.activeId;
-    return { borderColor: main ? base : COLORS[index % COLORS.length], borderWidth: main ? 2 : 1, label: `${main ? "● " : ""}${when(data.received_at).slice(5)}` };
+  // 위·아래 그래프 모두 같은 데이터는 같은 색(체크 칸 색과 같음). 지금 데이터는 굵게, 맨 위에 그린다(order 0).
+  const style = (data) => {
+    const main = data.id === active;
+    const color = lineColor.get(data.id) || MAIN_COLOR;
+    return {
+      borderColor: color, backgroundColor: color, borderWidth: main ? 2.5 : 1.2, order: main ? 0 : 1,
+      label: `${main ? "● " : ""}${when(data.received_at).slice(5)}`,
+    };
   };
-  magChart.data.datasets = list.map((data, i) => {
+  magChart.data.datasets = list.map((data) => {
     const values = window.UltrasonicUnit ? window.UltrasonicUnit.convert(unit, data.magnitude, data.db_spl) : data.magnitude;
-    return { ...style(data, i, "#c05b13"), data: curve(data, values) };
+    return { ...style(data), data: curve(data, values) };
   });
-  dbChart.data.datasets = list.map((data, i) => ({ ...style(data, i, "#1f77b4"), data: curve(data, data.db_spl) }));
+  dbChart.data.datasets = list.map((data) => ({ ...style(data), data: curve(data, data.db_spl) }));
   magChart.options.plugins.legend.display = list.length > 1;
   dbChart.options.plugins.legend.display = list.length > 1;
   if (list.length === 1) magChart.data.datasets[0].label = meta.short;
@@ -450,7 +575,7 @@ const tList = PacketList("t", {
   columns: (r) => {
     const auto = r.score != null;
     const test = r.t_score != null;
-    return `<td title="${auto ? `실시간 점수 ${fmt(r.score)}` : ""}">${auto ? verdictHtml(r.anomaly) : '<span class="chart-note">추론 전</span>'}</td>
+    return `<td class="wide-only" title="${auto ? `실시간 점수 ${fmt(r.score)}` : ""}">${auto ? verdictHtml(r.anomaly) : '<span class="chart-note">추론 전</span>'}</td>
       <td class="${test && r.t_anomaly ? "abnormal" : ""}">${test ? fmt(r.t_score) : "-"}</td>
       <td>${test ? verdictHtml(r.t_anomaly) : '<span class="chart-note">-</span>'}</td>`;
   },

@@ -169,11 +169,114 @@ const GraphView = (() => {
   }
 
   /**
+   * 고정한 X에서 보이는 모든 선의 값(2026-12-03, 겹쳐 그리기 비교용).
+   * 선마다 X가 가장 가까운 점을 찾는다. 그 거리가 보이는 X 범위의 2%보다 멀면(그 선에는 그 X 근처 점이 없음) 뺀다.
+   * 돌려주는 값: [{label, color, x, y, pinned}] — 값이 큰 순서.
+   */
+  function valuesAt(plot, x, pinLabel) {
+    const sx = plot.scales.x;
+    const range = sx && Number.isFinite(sx.max - sx.min) ? Math.abs(sx.max - sx.min) : Infinity;
+    const rows = [];
+    plot.data.datasets.forEach((dataset, datasetIndex) => {
+      if (!plot.isDatasetVisible(datasetIndex) || !dataset.data) return;
+      let best = null;
+      dataset.data.forEach((item, index) => {
+        const [px, py] = pointXY(dataset, item, index);
+        if (!Number.isFinite(px) || !Number.isFinite(py)) return;
+        const gap = Math.abs(px - x);
+        if (!best || gap < best.gap) best = { gap, x: px, y: py };
+      });
+      if (!best || best.gap > range * 0.02) return;
+      const label = String(dataset.label || "");
+      rows.push({ label, color: dataset.borderColor || "#ff8c00", x: best.x, y: best.y, pinned: label === pinLabel });
+    });
+    return rows.sort((a, b) => b.y - a.y);
+  }
+
+  /** 선이 여러 개일 때의 고정 커서: 세로선, 선마다 점(자기 색), 오른쪽 위 상자에 X와 선별 값 표. */
+  function drawMultiPin(plot, pin, rows, xText, xUnit, yUnit) {
+    const area = plot.chartArea;
+    const dark = !!(window.SensorTheme && window.SensorTheme.dark);
+    const ctx = plot.ctx;
+    const x = (rows.find((row) => row.pinned) || rows[0]).x;
+    const px = plot.scales.x.getPixelForValue(x);
+    ctx.save();
+    if (px >= area.left && px <= area.right) {
+      ctx.beginPath();
+      ctx.setLineDash([4, 3]);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = "#ff8c00";
+      ctx.moveTo(px, area.top);
+      ctx.lineTo(px, area.bottom);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      // 고정한 선을 맨 마지막(맨 위)에 크게
+      [...rows].sort((a, b) => Number(a.pinned) - Number(b.pinned)).forEach((row) => {
+        const py = plot.scales.y.getPixelForValue(row.y);
+        if (!Number.isFinite(py) || py < area.top || py > area.bottom) return;
+        ctx.beginPath();
+        ctx.arc(px, py, row.pinned ? 5 : 3.5, 0, Math.PI * 2);
+        ctx.fillStyle = row.color;
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = dark ? "#111" : "#fff";
+        ctx.stroke();
+      });
+    }
+    // 상자: 첫 줄 X, 그 아래 '■ 선 이름   값' (값이 큰 순서, 최대 MAX_ROWS줄)
+    const MAX_ROWS = 12;
+    const shown = rows.slice(0, MAX_ROWS);
+    const head = `X = ${xText}${xUnit ? ` ${xUnit}` : ""}${yUnit ? ` · Y ${yUnit}` : ""}`;
+    const values = shown.map((row) => pinX(row.y));
+    const more = rows.length > shown.length ? `외 ${rows.length - shown.length}개` : "";
+    const plain = `12px ${font}`;
+    const bold = `bold 12px ${font}`;
+    ctx.font = bold;
+    const labelWidth = Math.max(...shown.map((row) => ctx.measureText(row.label).width));
+    const valueWidth = Math.max(...values.map((text) => ctx.measureText(text).width));
+    const headWidth = ctx.measureText(head).width;
+    const swatch = 10;
+    const width = Math.max(headWidth, swatch + 6 + labelWidth + 14 + valueWidth) + 14;
+    const lineCount = 1 + shown.length + (more ? 1 : 0);
+    const height = lineCount * 16 + 8;
+    const left = Math.max(area.left + 4, area.right - width - 6);
+    const top = area.top + 6;
+    ctx.fillStyle = dark ? "rgba(20, 28, 24, 0.9)" : "rgba(255, 255, 255, 0.93)";
+    ctx.strokeStyle = "#ff8c00";
+    ctx.lineWidth = 1;
+    ctx.fillRect(left, top, width, height);
+    ctx.strokeRect(left, top, width, height);
+    const textColor = dark ? "#e4efd8" : "#17324d";
+    ctx.textBaseline = "top";
+    ctx.fillStyle = textColor;
+    ctx.font = bold;
+    ctx.fillText(head, left + 7, top + 5);
+    shown.forEach((row, index) => {
+      const y = top + 5 + (index + 1) * 16;
+      ctx.fillStyle = row.color;
+      ctx.fillRect(left + 7, y + 2, swatch, swatch);
+      ctx.fillStyle = textColor;
+      ctx.font = row.pinned ? bold : plain;
+      ctx.fillText(row.label, left + 7 + swatch + 6, y);
+      ctx.textAlign = "right";
+      ctx.fillText(values[index], left + width - 7, y);
+      ctx.textAlign = "left";
+    });
+    if (more) {
+      ctx.font = plain;
+      ctx.fillStyle = dark ? "#9aa8b5" : "#5d6e80";
+      ctx.fillText(more, left + 7, top + 5 + (shown.length + 1) * 16);
+    }
+    ctx.restore();
+  }
+
+  /**
    * 고정 커서(수신기 V057, 발생기 v070의 클릭 커서).
    * - 곡선을 클릭하면(끌지 않고) 35px 안의 가장 가까운 점에 커서를 고정한다.
    * - 고정한 것은 '선 이름 + X'다. 새 패킷이 오거나 다른 패킷으로 옮겨 다시 그려도 같은 선의
    *   같은 X(시간·주파수)에서 지금 Y를 다시 찾아 보여 준다(V057 "같은 축/동일 X의 최신 Y를 추적").
    * - 곡선이 없는 곳을 클릭하거나 우클릭 메뉴의 '커서 해제'를 누르면 푼다.
+   * - 고정한 뒤 키보드 ← → (Shift 10점, Home/End)로 같은 선의 이웃 점으로 옮긴다(movePin, 2026-12-03).
    * 그래프마다 하나씩이다. 수신 모니터, 두 분석 화면의 RAW/FFT, 속도 RMS 시간 이력 창에 모두 붙는다.
    */
   const pinCursor = {
@@ -182,6 +285,21 @@ const GraphView = (() => {
       const pin = plot.$pin;
       const area = plot.chartArea;
       if (!pin || !area) return;
+      // 보이는 선이 2개 이상이면(겹쳐 그리기 등) 고정한 X에서 모든 선의 값을 한 상자에 보인다(2026-12-03).
+      const visible = plot.data.datasets.filter((_d, i) => plot.isDatasetVisible(i)).length;
+      if (visible > 1) {
+        const anchor = pinnedValue(plot, pin);
+        const rows = valuesAt(plot, anchor ? anchor.x : pin.x, pin.label);
+        if (rows.length > 1) {
+          const unitOf = (name) => {
+            const found = /\(([^()]*)\)\s*$/.exec(name);
+            return found ? found[1] : name;
+          };
+          const x = (rows.find((row) => row.pinned) || rows[0]).x;
+          drawMultiPin(plot, pin, rows, xNumber(x), unitOf(axisName(plot, "x")), unitOf(axisName(plot, "y")));
+          return;
+        }
+      }
       const value = pinnedValue(plot, pin);
       if (!value) return;
       const px = plot.scales.x.getPixelForValue(value.x);
@@ -266,13 +384,89 @@ const GraphView = (() => {
     if (!area || px < area.left - edge || px > area.right + edge || py < area.top - edge || py > area.bottom + edge) return;
     const hit = nearestPoint(plot, px, py);
     plot.$pin = hit ? { label: hit.label, x: hit.x } : null;
+    keyPlot = hit ? plot : (keyPlot === plot ? null : keyPlot);
+    // 그래프 클릭은 pointerdown을 막아 포커스가 옮겨지지 않는다. 직전에 누른 선택칸·체크칸에 포커스가 남아 있으면
+    // ← → 가 그 칸(센서 선택 등)을 바꿔 버리므로 풀어 둔다.
+    if (hit && document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
     plot.update("none");
   }
+
+  /**
+   * 키보드로 고정 커서 옮기기(2026-12-03, 마우스로 정확히 찍기 어려울 때).
+   * - 마지막으로 커서를 고정한 그래프(keyPlot)에서 ← → 로 고정한 선의 이전·다음 점으로 옮긴다.
+   * - Shift + ← → 는 10점씩, Home/End는 지금 보이는 X 범위의 처음·끝 점으로 간다.
+   * - 커서가 보이는 범위 밖으로 나가면 X축을 그만큼 따라 옮긴다(X 고정이 켜져 있으면 옮기지 않고 범위 끝에서 멈춤).
+   * - 입력칸·선택칸에 글자 커서가 있을 때는 동작하지 않는다(숫자 입력의 화살표를 빼앗지 않게).
+   */
+  let keyPlot = null;
+
+  /** 고정한 선의 점 X 목록(작은 순, 유효한 값만). */
+  function pinXs(plot, pin) {
+    const dataset = plot.data.datasets.find((item, index) => String(item.label || "") === pin.label && plot.isDatasetVisible(index));
+    if (!dataset) return [];
+    const xs = [];
+    (dataset.data || []).forEach((item, index) => {
+      const [x, y] = pointXY(dataset, item, index);
+      if (Number.isFinite(x) && Number.isFinite(y)) xs.push(x);
+    });
+    return xs.sort((a, b) => a - b);
+  }
+
+  /** 키보드 한 번만큼 커서를 옮긴다. step: -1·+1(·10배), edge: "home"|"end". 옮겼으면 true. */
+  function movePin(plot, step, edge) {
+    const pin = plot && plot.$pin;
+    if (!pin) return false;
+    const xs = pinXs(plot, pin);
+    if (!xs.length) return false;
+    const sx = plot.scales.x;
+    let target;
+    if (edge) {
+      const shown = xs.filter((x) => x >= sx.min && x <= sx.max);
+      const list = shown.length ? shown : xs;
+      target = edge === "home" ? list[0] : list[list.length - 1];
+    } else {
+      // 지금 X와 가장 가까운 점의 순번에서 step만큼
+      let index = 0;
+      xs.forEach((x, i) => { if (Math.abs(x - pin.x) < Math.abs(xs[index] - pin.x)) index = i; });
+      let next = Math.min(xs.length - 1, Math.max(0, index + step));
+      if (plot.$lockX) {
+        // X 고정이면 보이는 범위 안에서만 움직인다.
+        while (next !== index && (xs[next] < sx.min || xs[next] > sx.max)) next += next > index ? -1 : 1;
+      }
+      target = xs[next];
+    }
+    if (target === pin.x) return true;
+    plot.$pin = { label: pin.label, x: target };
+    // 보이는 범위를 벗어나면 X축을 따라 옮긴다(폭은 그대로).
+    if (!plot.$lockX && Number.isFinite(sx.min) && Number.isFinite(sx.max) && (target < sx.min || target > sx.max)) {
+      const width = sx.max - sx.min;
+      const min = target < sx.min ? target - width * 0.1 : target - width * 0.9;
+      plot.options.scales.x.min = min;
+      plot.options.scales.x.max = min + width;
+    }
+    plot.update("none");
+    return true;
+  }
+
+  document.addEventListener("keydown", (event) => {
+    if (!keyPlot || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    const target = event.target;
+    if (target && target.closest && target.closest("input, select, textarea, [contenteditable='true']")) return;
+    // 그래프가 화면에서 사라졌으면(탭 이동·접기) 쓰지 않는다.
+    if (!keyPlot.canvas.isConnected || !keyPlot.canvas.offsetParent || !keyPlot.$pin) return;
+    const step = event.shiftKey ? 10 : 1;
+    const moved = event.key === "Home" ? movePin(keyPlot, 0, "home")
+      : event.key === "End" ? movePin(keyPlot, 0, "end")
+      : movePin(keyPlot, event.key === "ArrowLeft" ? -step : step);
+    if (moved) event.preventDefault(); // 페이지 가로 스크롤 막기
+  });
 
   /** 고정 커서를 푼다. */
   function clearPin(plot) {
     if (!plot || !plot.$pin) return;
     plot.$pin = null;
+    if (keyPlot === plot) keyPlot = null;
     plot.update("none");
   }
 

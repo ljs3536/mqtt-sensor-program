@@ -70,6 +70,8 @@ def monitor_command(body: dict):
     - action "apply": 초음파 MODE 명령(수신기 V070 _send_ultrasonic_retain). 대상 MAC 1대만, QoS 1·retain.
       값은 ultra_mode(0 운영 / 1 데이터 수집), ultra_commpath(MODE 1), ultra_period. MODE 2는 서버에서 보내지 않는다.
     - action "query": 현재 설정 조회 {"CONFIG":"?"}(retain 아님, MAC 1대).
+    - action "clear": 브로커 retain 삭제(빈 메시지). 수집(MODE 1) retain은 센서 데이터 2건을 받으면 서버가 자동으로 지운다
+      (monitor_service COLLECT_*). 이 버튼은 바로 지울 때 쓴다.
     """
     action = str(body.get("action") or "")
     macs = [str(item).strip() for item in body.get("macs") or [] if str(item).strip()]
@@ -78,11 +80,14 @@ def monitor_command(body: dict):
             raise ValueError("명령은 대상 MAC 1대만 지정하세요")
         if action == "query":
             payload = monitor.publish_config(macs, {"CONFIG": "?"}, "현재 설정 조회", retain=False)
+        elif action == "clear":
+            # 브로커 retain 삭제(빈 메시지, QoS 1·retain). 센서는 retain이 없으면 기본 설정(운영)으로 돈다.
+            payload = monitor.clear_retain(macs[0], "retain 삭제(수동)")
         elif action == "apply":
             config = ultrasonic_config(body.get("ultra_mode"), body.get("ultra_commpath"), body.get("ultra_period"))
             payload = monitor.publish_config(macs, config, f"초음파 MODE {config['MODE']}")
         else:
-            raise ValueError("명령은 apply(초음파 MODE), query(현재 설정 조회) 중 하나여야 합니다")
+            raise ValueError("명령은 apply(초음파 MODE), query(현재 설정 조회), clear(retain 삭제) 중 하나여야 합니다")
     except Exception as exc:
         raise HTTPException(400, str(exc)) from exc
     return {"payload": payload, "state": monitor.state()}

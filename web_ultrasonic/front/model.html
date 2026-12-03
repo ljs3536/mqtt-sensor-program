@@ -343,6 +343,72 @@
       .diagnosis .plot.small {
         height: 230px;
       }
+      /*
+        그래프 크게 보기(2026-12-03, model.js bindLayout).
+        1) 목록 좁게(.two-col.narrow): 왼쪽(조회·목록)을 좁혀 그래프를 가로로 넓힌다. 목록 선택·체크는 그대로 된다.
+           - 조회 칸은 센서만 남기고(기간·점수 등은 '목록 넓게'로 돌아가 고친다), 표는 덜 중요한 열을 숨긴다.
+        2) 그래프 접기(.chart-card.folded): 접은 그래프는 제목 줄만 남고, 남은 그래프 하나가 세로로 커진다(.plot.big).
+      */
+      .two-col.narrow {
+        grid-template-columns: minmax(300px, 24fr) minmax(0, 76fr);
+      }
+      .two-col.narrow .form-grid > :nth-child(n + 3),
+      .two-col.narrow .sensor-note {
+        display: none;
+      }
+      .two-col.narrow .table-wrap table {
+        table-layout: auto;
+        min-width: 0;
+      }
+      .two-col.narrow .table-wrap col {
+        width: auto !important;
+      }
+      .two-col.narrow .table-wrap :is(th, td).wide-only,
+      .two-col.narrow .table-wrap col.wide-only {
+        display: none;
+      }
+      .two-col.narrow .table-wrap :is(th, td) {
+        padding-left: 4px;
+        padding-right: 4px;
+      }
+      .two-col.narrow .select-bar .go {
+        flex-basis: 100%;
+      }
+      /* 아이콘만 있는 정사각 버튼(뜻은 마우스를 올리면 title로 보인다) */
+      .layout-btn,
+      .fold-btn {
+        display: inline-grid;
+        place-items: center;
+        flex: none;
+        padding: 0 !important;
+      }
+      .layout-btn {
+        width: 28px;
+        height: 28px !important;
+      }
+      .fold-btn {
+        margin-left: auto;
+        width: 24px;
+        height: 24px !important;
+      }
+      .layout-btn svg,
+      .fold-btn svg {
+        display: block;
+      }
+      .chart-card.folded > :not(.chart-head-row):not(h2) {
+        display: none !important;
+      }
+      .chart-card.folded {
+        padding-bottom: 0;
+      }
+      .graph-card .chart-card > h2 {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .diagnosis .plot.big {
+        height: clamp(420px, 66vh, 820px);
+      }
       .diagnosis .plot[hidden] {
         display: none;
       }
@@ -830,9 +896,9 @@
                   <colgroup>
                     <col style="width: 7%" />
                     <col style="width: 31%" />
-                    <col style="width: 22%" />
+                    <col class="wide-only" style="width: 22%" />
                     <col style="width: 14%" />
-                    <col style="width: 14%" />
+                    <col class="wide-only" style="width: 14%" />
                     <col style="width: 12%" />
                   </colgroup>
                   <thead>
@@ -846,9 +912,9 @@
                         />
                       </th>
                       <th>수신일시</th>
-                      <th>실시간 모델</th>
+                      <th class="wide-only">실시간 모델</th>
                       <th>점수</th>
-                      <th>임계치</th>
+                      <th class="wide-only">임계치</th>
                       <th>판정</th>
                     </tr>
                   </thead>
@@ -1080,7 +1146,7 @@
                     <colgroup>
                       <col style="width: 7%" />
                       <col style="width: 31%" />
-                      <col style="width: 20%" />
+                      <col class="wide-only" style="width: 20%" />
                       <col style="width: 21%" />
                       <col style="width: 21%" />
                     </colgroup>
@@ -1095,7 +1161,7 @@
                           />
                         </th>
                         <th>수신일시</th>
-                        <th>실시간 판정</th>
+                        <th class="wide-only">실시간 판정</th>
                         <th>테스트 점수</th>
                         <th>테스트 판정</th>
                       </tr>
@@ -1302,9 +1368,9 @@
     <script src="/static/hammer.min.js"></script>
     <script src="/static/chartjs-plugin-zoom.min.js"></script>
     <script src="/static/api.js?v=1"></script>
-    <script src="/static/graph.js?v=18"></script>
+    <script src="/static/graph.js?v=20"></script>
     <script src="/static/theme.js?v=5"></script>
     <script src="/static/ultrasonic-db.js?v=4"></script>
-    <script src="/static/model.js?v=17"></script>
+    <script src="/static/model.js?v=20"></script>
   </body>
 </html>

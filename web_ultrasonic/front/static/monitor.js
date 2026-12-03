@@ -60,6 +60,7 @@ if ($("magUnit")) {
     delete magChart.options.scales.y.min;
     delete magChart.options.scales.y.max;
     $("axisTarget").dispatchEvent(new Event("change"));
+    yHold.mag = null; // 단위가 바뀌면 값 크기가 달라지므로 위 그래프 누적만 새로 시작
     lastKey = "";
     draw(lastTarget, lastView);
   });
@@ -67,6 +68,7 @@ if ($("magUnit")) {
 
 // 보정값을 저장하면 서버에서 새 dB SPL 곡선을 즉시 받아 다시 그린다(ultrasonic-db.js가 부른다).
 window.onUltrasonicDbSaved = () => {
+  yHold.db = null; // 보정이 바뀌면 dB 크기가 달라지므로 아래 그래프 누적만 새로 시작
   lastKey = "";
   refresh().catch(() => {});
 };
@@ -91,9 +93,97 @@ $("resetZoom").onclick = () => [magChart, dbChart].forEach((chart) => {
   chart.$lockX = false;
   chart.$lockY = false;
   loosen(chart);
+  applyHold(chart, chart === magChart ? "mag" : "db"); // 전체 보기도 누적 Y 범위 기준
   chart.update("none");
   $("axisTarget").dispatchEvent(new Event("change"));
 });
+
+/* ---------------- Y축 누적 최대 (2026-12-03) ----------------
+ * 센서마다(수신마다) Y축이 자동으로 바뀌면 센서끼리·시간끼리 크기를 눈으로 비교할 수 없다.
+ * 그래서 지금까지 들어온 값의 최대까지만 Y축을 넓히고, 작은 값이 와도 줄이지 않는다(모든 센서 공통).
+ *   예) 처음 최대 50 → Y max 50, 다음 최대 100 → 100, 그다음 최대 50 → 그대로 100.
+ * - 위 그래프(M·mV·V·mPa): 0부터 누적 최대까지. 단위를 바꾸면 값의 크기가 달라지므로 위 그래프 누적만 새로 시작한다.
+ * - 아래 그래프(dB SPL): 최대는 늘기만, 최소는 줄기만 한다(dB는 0 근처가 아니므로). 보정을 저장하면 새로 시작한다.
+ * - 'Y축 고정'(직접 입력한 범위)을 켠 그래프는 그 범위가 우선이다.
+ * - 누적값은 이 화면을 연 동안만 기억한다(새로고침·'누적 초기화'로 처음부터).
+ */
+const Y_HOLD_KEY = "receiver-y-hold";
+const yHold = { mag: null, db: null }; // {min, max} 또는 null(아직 없음)
+
+/** 보기 좋은 눈금으로 올림(1·1.2·1.5·2·2.5·3·4·5·6·8 × 10^n). 47 → 50, 0.0123 → 0.015 */
+function niceCeil(value) {
+  if (!(value > 0)) return 1;
+  const exp = Math.floor(Math.log10(value));
+  const base = 10 ** exp;
+  const step = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].find((s) => s * base >= value * (1 - 1e-12));
+  return Number((step * base).toPrecision(6));
+}
+
+function yHoldOn() {
+  return !$("yHold") || $("yHold").checked;
+}
+
+/** 그래프 하나의 누적 범위를 이번 값으로 넓힌다. kind: "mag"(0부터) / "db"(최소·최대 모두). */
+function growHold(kind, values) {
+  const finite = values.filter((v) => Number.isFinite(v));
+  if (!finite.length) return;
+  const high = Math.max(...finite);
+  const low = Math.min(...finite);
+  const prev = yHold[kind];
+  if (kind === "db") {
+    // dB는 5 dB 단위로 바깥쪽으로 맞춘다.
+    const max = Math.ceil(high / 5) * 5;
+    const min = Math.floor(low / 5) * 5;
+    yHold.db = prev ? { min: Math.min(prev.min, min), max: Math.max(prev.max, max) } : { min, max };
+  } else {
+    const max = niceCeil(high);
+    yHold.mag = { min: 0, max: prev ? Math.max(prev.max, max) : max };
+  }
+}
+
+/** 누적 범위를 그래프 Y축에 넣는다('Y축 고정'을 켠 그래프는 건드리지 않는다). */
+function applyHold(chart, kind) {
+  if (chart.$lockY) return;
+  const range = yHoldOn() ? yHold[kind] : null;
+  if (range) {
+    chart.options.scales.y.min = range.min;
+    chart.options.scales.y.max = range.max;
+  } else {
+    delete chart.options.scales.y.min;
+    delete chart.options.scales.y.max;
+  }
+}
+
+function showHoldInfo() {
+  const box = $("yHoldInfo");
+  if (!box) return;
+  if (!yHoldOn()) { box.textContent = "꺼짐: 수신마다 Y축 자동"; return; }
+  const parts = [];
+  if (yHold.mag) parts.push(`위 그래프 최대 ${yHold.mag.max}`);
+  if (yHold.db) parts.push(`dB SPL ${yHold.db.min} ~ ${yHold.db.max}`);
+  box.textContent = parts.length ? `지금 누적: ${parts.join(" · ")}` : "지금 누적: 아직 없음";
+}
+
+/** 누적을 지운다. which: "mag" / "db" / 생략하면 둘 다. 지운 뒤 지금 데이터로 다시 그린다. */
+function resetHold(which) {
+  if (!which || which === "mag") yHold.mag = null;
+  if (!which || which === "db") yHold.db = null;
+  lastKey = "";
+  draw(lastTarget, lastView);
+}
+
+if ($("yHold")) {
+  try {
+    const saved = localStorage.getItem(Y_HOLD_KEY);
+    if (saved !== null) $("yHold").checked = saved === "1";
+  } catch (_error) { /* 저장소를 못 쓰면 기본(켜짐) */ }
+  $("yHold").addEventListener("change", () => {
+    try { localStorage.setItem(Y_HOLD_KEY, $("yHold").checked ? "1" : "0"); } catch (_error) { /* 무시 */ }
+    lastKey = "";
+    draw(lastTarget, lastView);
+  });
+}
+if ($("yHoldReset")) $("yHoldReset").addEventListener("click", () => resetHold());
 
 /** 서버가 준 최신 스펙트럼을 두 그래프와 정보 칩에 그린다. 같은 수신이면 다시 그리지 않는다(확대 유지). */
 function draw(target, view) {
@@ -108,11 +198,17 @@ function draw(target, view) {
   const pairs = (xs, ys) => (xs || []).map((x, i) => ({ x, y: ys[i] })).filter((p) => p.y != null && Number.isFinite(p.y));
   magChart.data.datasets = view ? [{ label: `${target} ${meta.short}`, borderColor: "#c05b13", data: pairs(view.x, magValues) }] : [];
   dbChart.data.datasets = view ? [{ label: `${target} ${view.db_label}`, borderColor: "#1f77b4", data: pairs(view.x, view.db_y) }] : [];
-  [magChart, dbChart].forEach((chart) => {
+  if (view) {
+    growHold("mag", magValues);
+    growHold("db", view.db_y);
+  }
+  [[magChart, "mag"], [dbChart, "db"]].forEach(([chart, kind]) => {
     GraphView.clearPin(chart);
     loosen(chart);
+    applyHold(chart, kind); // 확대를 푼 뒤 누적 Y 범위를 넣는다
     chart.update("none");
   });
+  showHoldInfo();
   if ($("dbFormula") && view && view.db_formula) $("dbFormula").textContent = view.db_formula;
   const info = $("info");
   if (!view) {
@@ -215,7 +311,7 @@ $("macs").addEventListener("change", (event) => {
     $("nameMac").value = input.value;
     loadName();
   }
-  showConfig();
+  showRetain();
 });
 // 칩의 MAC 글자를 누르면 그 MAC 그래프(체크와 별개).
 $("macs").addEventListener("click", (event) => {
@@ -231,6 +327,7 @@ $("clearMacs").onclick = () => {
   selectedMacs.clear();
   document.querySelectorAll("#macs input").forEach((input) => { input.checked = false; });
   $("macCount").textContent = "0개 선택";
+  showRetain();
 };
 
 /** 명령 대상. 체크한 MAC과 직접 입력 MAC을 합친다. */
@@ -244,7 +341,7 @@ function commandTargets() {
 /* ---------------- 센서 명령 ---------------- */
 const ULTRA_NOTES = {
   0: "운영: 60초(1분) 이상 · Rev 2 센서 · 대상 MAC 1대",
-  1: "데이터 수집: 0초 이상 · retain으로 남아 MODE 0을 보낼 때까지 계속 수집 · 대상 MAC 1대",
+  1: "데이터 수집: 0초 이상 · 센서가 읽어 가면(데이터 2건) retain 자동 삭제 → 껐다 켜면 기본(운영) · 지금 수집을 끝내려면 MODE 0 · 대상 MAC 1대",
 };
 function syncUltrasonic() {
   const mode = $("ultraMode").value;
@@ -284,7 +381,12 @@ async function command(action) {
       return false;
     }
     const warnings = ["초음파 Rev 2 센서가 맞는지 확인하세요."];
-    if (payload.MODE === 1) warnings.push("MODE 1은 retain으로 남아 끝낼 때까지 계속 수집합니다. 끝낼 때는 MODE 0을 보내세요.");
+    if (payload.MODE === 1) {
+      warnings.push(
+        "MODE 1 retain은 센서가 읽어 가면(이 센서 데이터 2건 수신) 서버가 자동으로 지웁니다.",
+        "지운 뒤에도 지금 켜진 센서는 수집을 계속합니다. 끝내려면 MODE 0을 보내세요(껐다 켜면 기본 운영).",
+      );
+    }
     const message = [
       "작업: 초음파 MODE 설정",
       `모드: MODE ${payload.MODE} (${payload.MODE === 1 ? "데이터 수집" : "운영"})`,
@@ -292,10 +394,17 @@ async function command(action) {
       `대상: ${macs[0]}`, "", "실제 JSON:", JSON.stringify(payload), "", ...warnings, "", "이 명령을 전송할까요?",
     ].join("\n");
     if (!confirm(message)) return false;
+  } else if (action === "clear") {
+    const message = [
+      "작업: 브로커 retain 삭제", `대상: S/${macs[0]}`, "전송: 빈 메시지, MQTT QoS=1 / Retain=True", "",
+      "센서는 retain이 없으면 자체 기본 설정(운영)으로 동작합니다(껐다 켤 때·다음 설정 확인 때).",
+      "지금 켜져 있는 센서의 동작은 바로 바뀌지 않습니다.", "", "삭제할까요?",
+    ].join("\n");
+    if (!confirm(message)) return false;
   } else if (!confirm(`${macs[0]} 주소로 현재 설정 조회를 보낼까요?`)) {
     return false;
   }
-  const buttons = [$("apply"), $("query")];
+  const buttons = [$("apply"), $("query"), $("clearRetain")];
   buttons.forEach((b) => (b.disabled = true));
   const { response, data } = await postJson("/api/monitor/command", {
     action, macs,
@@ -305,21 +414,122 @@ async function command(action) {
     alert(data.detail || "명령 실패");
     return false;
   }
-  $("preview").textContent = `보낸 JSON (${new Date().toTimeString().slice(0, 8)} → ${macs[0]})\n${data.payload || ""}`;
+  const LABELS = { apply: "설정 적용", query: "현재 설정 조회", clear: "retain 삭제" };
+  const meta = $("jsonMeta");
+  meta.textContent = `${new Date().toTimeString().slice(0, 8)} ${LABELS[action]} → ${macs[0]}`;
+  meta.title = action === "clear" ? `S/${macs[0]}에 빈 메시지(retain 삭제)` : `보낸 JSON:\n${data.payload || ""}`;
+  meta.dataset.tone = "ok";
   refreshNameMacs();
+  if (data.state) {
+    lastState = data.state;
+    showCollect(data.state.collect_pending);
+  }
+  // 설정 적용·삭제 뒤에는 결과를 바로 확인하도록 '현재 retain' 탭으로 넘긴다.
+  if (action !== "query") showJsonTab("retain");
+  showRetain();
   return true;
 }
 $("apply").onclick = () => command("apply");
 $("query").onclick = () => command("query");
+$("clearRetain").onclick = () => command("clear");
 
-/** MAC 하나를 체크했으면 그 MAC의 지금 설정(retain)을 아래 칸에 보인다. */
-let lastConfigs = {};
-function showConfig() {
-  const targets = commandTargets();
-  if (targets.length !== 1) return;
-  const config = lastConfigs[targets[0]];
-  if (config) $("preview").textContent = `현재 설정 S/${targets[0]}\n${JSON.stringify(config, null, 2)}`;
+/** 수집 retain 자동 삭제 대기 목록. 센서 데이터를 need건 받으면 서버가 지운다. */
+function showCollect(pending) {
+  const box = $("collectInfo");
+  const entries = Object.entries(pending || {});
+  box.hidden = !entries.length;
+  box.textContent = entries.length
+    ? "수집 retain 자동 삭제 대기: " + entries.map(([mac, item]) => (
+      `${macNames[mac] ? `${mac}(${macNames[mac]})` : mac} 데이터 ${item.packets}/${item.need}건`
+      + ` · ${String(item.since || "").replace("T", " ").slice(5, 16)}부터`
+    )).join(" · ")
+    : "";
 }
+
+/* ---------------- 보낼 JSON / 현재 retain 탭 (2026-12-03, web_db monitor-json.js와 같은 모양) ----------------
+ * 보낼 JSON: 위 칸으로 '설정 적용'이 보낼 JSON(읽기 전용). 칸을 바꾸면 바로 다시 만든다. 규칙은 서버와 같다.
+ * 현재 retain: 명령 대상 MAC 1대의 브로커 retain 상태(서버 state.retain_state · configs · collect_pending).
+ *   - 있음: 브로커에 남은 값과 받은(보낸) 시각
+ *   - 지워짐: 언제, 어떻게(자동 삭제 / 수동 삭제 / 다른 프로그램)
+ *   - 없음: 연결 때 브로커가 남은 retain을 모두 보내 주는데 받은 것이 없음(= 센서는 기본 설정으로 동작)
+ *   - 수집 자동 삭제 대기면 '데이터 n/2건'
+ */
+let lastState = {};
+const pretty = (value) => JSON.stringify(value, null, 2);
+function setNote(box, text, tone) {
+  box.textContent = text;
+  box.dataset.tone = tone || "";
+}
+
+function showJsonTab(name) {
+  document.querySelectorAll("[data-json-tab]").forEach((tab) => {
+    const on = tab.dataset.jsonTab === name;
+    tab.classList.toggle("active", on);
+    tab.setAttribute("aria-selected", on ? "true" : "false");
+  });
+  document.querySelectorAll("[data-json-pane]").forEach((pane) => { pane.hidden = pane.dataset.jsonPane !== name; });
+}
+document.querySelectorAll("[data-json-tab]").forEach((tab) => tab.addEventListener("click", () => showJsonTab(tab.dataset.jsonTab)));
+
+function showSendJson() {
+  try {
+    const payload = ultrasonicPayload();
+    const text = JSON.stringify(payload);
+    $("sendJson").textContent = pretty(payload);
+    const parts = [`'설정 적용'이 보낼 JSON · ${new TextEncoder().encode(text).length + 1}바이트(CR 포함) · QoS 1 · retain`];
+    if (payload.MODE === 1) parts.push("센서 데이터 2건을 받으면 retain 자동 삭제");
+    setNote($("sendNote"), parts.join(" · "), "");
+  } catch (error) {
+    $("sendJson").textContent = "";
+    setNote($("sendNote"), error.message, "bad");
+  }
+}
+["change", "input"].forEach((type) => document.querySelector(".mon-cmd .cmd-grid").addEventListener(type, showSendJson));
+
+function showRetain() {
+  const targets = commandTargets();
+  const mac = targets.length === 1 ? targets[0] : "";
+  const badge = $("retainBadge");
+  const view = $("retainJson");
+  const note = $("retainNote");
+  const config = mac ? (lastState.configs || {})[mac] : null;
+  const info = mac ? (lastState.retain_state || {})[mac] : null;
+  const wait = mac ? (lastState.collect_pending || {})[mac] : null;
+  $("retainDot").hidden = !config;
+  view.textContent = config ? pretty(config) : "";
+  if (!mac) {
+    badge.hidden = true;
+    setNote(note, targets.length ? `${targets.length}대를 골랐습니다. retain은 MAC 1대를 골랐을 때만 보입니다` : "MAC을 1대 고르면 그 센서의 S/{MAC} retain 상태를 보여 줍니다", "");
+    return;
+  }
+  let state;
+  let text;
+  if (config) {
+    state = "present";
+    text = `브로커에 있음${info ? ` · ${info.at} ${info.how}` : ""}`;
+  } else if (info && info.state === "deleted") {
+    state = "deleted";
+    text = `지워짐 · ${info.at} ${info.how}`;
+  } else if (lastState.connected && lastState.connected_at) {
+    state = "none";
+    text = `없음 · 연결(${String(lastState.connected_at).replace("T", " ").slice(5, 16)}) 뒤 받은 retain이 없습니다`;
+  } else {
+    state = "none";
+    text = "알 수 없음 · MQTT에 연결하면 브로커의 retain을 받아 보여 줍니다";
+  }
+  const label = { present: "retain 있음", deleted: "retain 삭제됨", none: "retain 없음" }[state];
+  const parts = [`<b data-state="${state}">${label}</b><span>${escapeHtml(text)}</span>`];
+  if (wait) parts.push(`<b data-state="wait">자동 삭제 대기 ${wait.packets}/${wait.need}건</b>`);
+  badge.innerHTML = parts.join("");
+  badge.hidden = false;
+  const tail = state === "present"
+    ? (wait ? "센서 데이터를 2건 받으면 서버가 지웁니다" : "센서는 깨어날 때 이 값을 읽습니다")
+    : "센서는 retain이 없으면 자체 기본 설정(운영)으로 동작합니다";
+  setNote(note, `S/${mac} · ${tail}`, "");
+}
+$("manualMac").addEventListener("input", showRetain);
+showSendJson();
+showRetain();
 
 /* ---------------- 표시 이름 ---------------- */
 function refreshNameMacs() {
@@ -362,7 +572,7 @@ async function refresh() {
   const data = await (await fetch(`/api/monitor/state${query}`)).json();
   monitorLive = !!data.connected;
   macNames = data.names || {};
-  lastConfigs = data.configs || {};
+  lastState = data;
   showConnection(data);
   $("csvInfo").textContent = data.csv_dir
     ? `저장 폴더: ${data.csv_dir}`
@@ -379,7 +589,8 @@ async function refresh() {
   box.value = previous && devices.includes(previous) ? previous : "";
   graphDevice = box.value;
   draw(data.target, data.latest);
-  showConfig();
+  showRetain();
+  showCollect(data.collect_pending);
 }
 $("device").onchange = () => { graphDevice = $("device").value; refresh(); };
 $("manualMac").addEventListener("input", refreshNameMacs);

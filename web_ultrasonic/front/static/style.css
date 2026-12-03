@@ -366,10 +366,39 @@ p.window-factor { margin: 0; }
 .cmd-actions button { width: 100%; }
 .cmd-section { margin-top: 12px; padding-top: 10px; border-top: 1px solid #e1e8ef; }
 .mon-cmd h3 { margin: 0 0 6px; font-size: 12px; font-weight: 700; color: #5d6e80; }
-.cmd-json pre { height: auto; max-height: 120px; margin: 0; }
-/* 아직 보낸 명령이 없으면 검은 상자 대신 안내 문장을 보여 준다. */
-.cmd-json pre:empty { display: none; }
-.cmd-json:has(pre:empty) h3::after { content: " · 명령을 보내면 여기에 표시됩니다"; font-weight: 400; color: #8b99a7; }
+/* 보낼 JSON / 현재 retain (2026-12-03, web_db와 같은 모양, monitor.js). 탭 두 개가 같은 자리를 쓴다. */
+.json-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; min-width: 0; }
+.json-tabs { display: inline-flex; flex: none; padding: 2px; gap: 2px; border-radius: 8px; background: #edf2f7; }
+.json-tabs .json-tab {
+  height: 26px; padding: 0 10px; border: 0; border-radius: 6px; box-shadow: none;
+  background: transparent; color: #5d6e80; font-size: 12px; font-weight: 650;
+}
+.json-tabs .json-tab:hover { background: rgba(31, 106, 165, 0.08); }
+.json-tabs .json-tab.active { background: white; color: #1f6aa5; box-shadow: 0 1px 2px rgba(18, 42, 66, 0.15); }
+.json-dot { display: inline-block; width: 6px; height: 6px; margin-left: 5px; border-radius: 50%; background: #0e7a45; vertical-align: 2px; }
+.json-dot[hidden] { display: none; }
+.json-meta { flex: 1; min-width: 0; text-align: right; font-size: 11px; color: #7b8b9c; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.json-meta[data-tone="ok"] { color: #0e7a45; }
+.json-pane[hidden] { display: none; }
+.cmd-json .json-view {
+  display: block; box-sizing: border-box; width: 100%; height: 120px; margin: 0; overflow: auto;
+  padding: 8px 10px; border-radius: 6px; font: 12px/1.45 Consolas, "D2Coding", monospace;
+  background: #12202e; color: #d7e4f0; border: 1px solid #12202e;
+}
+.cmd-json [data-json-pane="retain"] .json-view { background: #f4f7fa; color: #1c2833; border: 1px dashed #c5d0dc; }
+.cmd-json .json-view:empty { display: none; }
+.json-foot { display: flex; align-items: center; gap: 8px; margin-top: 6px; min-height: 22px; }
+.json-note { flex: 1; min-width: 0; font-size: 11px; color: #7b8b9c; }
+.json-note[data-tone="bad"] { color: #b42318; font-weight: 650; }
+.json-note[data-tone="warn"] { color: #b45309; }
+/* retain 상태 표시: 있음(초록) / 지워짐(회색) / 없음(회색) / 자동 삭제 대기(주황) */
+.retain-badge { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 12px; }
+.retain-badge[hidden] { display: none; }
+.retain-badge b { padding: 2px 8px; border-radius: 999px; font-weight: 700; }
+.retain-badge b[data-state="present"] { background: #e3f4ea; color: #0e7a45; }
+.retain-badge b[data-state="deleted"], .retain-badge b[data-state="none"] { background: #eef1f4; color: #5d6e80; }
+.retain-badge b[data-state="wait"] { background: #fff4e5; color: #b45309; }
+.retain-badge span { color: #5d6e80; }
 .cmd-name-row {
   display: grid;
   grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) auto;

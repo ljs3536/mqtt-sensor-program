@@ -3,7 +3,8 @@
 - 진동 패킷(samplerate·numofsample이 있는 패킷)은 디코드·저장하지 않고 MAC마다 한 번 로그만 남긴다.
 - 초음파(D/ 토픽, 또는 samplerate·numofsample 없음)는 FFT 크기 M 320점으로 풀어 최신 스펙트럼으로 두고
   CSV와 SQLite packet에 원본 HEX를 남긴다. 화면에는 M과 추정 dB SPL(ultrasonic_db)을 함께 보낸다.
-- 명령은 초음파 MODE 0/1(retain, ultrasonic_config)과 현재 설정 조회(CONFIG ?)만 쓴다.
+- 명령은 초음파 MODE 0/1(retain, ultrasonic_config)과 현재 설정 조회(CONFIG ?), retain 삭제만 쓴다.
+- 수집(MODE 1) retain은 센서가 읽어 간 뒤(데이터 2건 수신) 자동으로 지운다(COLLECT_*, 2026-12-03).
 """
 
 from __future__ import annotations
@@ -62,6 +63,22 @@ def command_text(payload):
 ULTRASONIC_MODES = {"0": "운영", "1": "데이터 수집"}
 ULTRASONIC_MIN_RUN_PERIOD = 60
 
+# 수집(MODE 1) retain 자동 삭제(2026-12-03, 하드웨어 담당자 요청).
+# - 센서는 retain이 없으면 자체 기본 설정(운영)으로 돈다. 수집 retain이 브로커에 남아 있으면 센서를 껐다 켰을 때
+#   사람들은 운영이라고 생각하는데 다시 수집으로 돈다. 그래서 센서가 수집 설정을 읽어 간 뒤 retain을 지운다.
+# - '읽어 갔다'의 판단: retain을 보낸(또는 받은) 뒤 그 MAC의 초음파 데이터가 COLLECT_CONFIRM_PACKETS건 들어오면.
+#   1건은 명령 직전에 이미 측정 중이던 데이터일 수 있으므로, 2건째는 retain이 있는 상태로 센서가 한 번 이상 깨어난 뒤다.
+# - 지워도 지금 켜져 있는 센서는 수집을 계속한다(끝내려면 MODE 0을 보낸다). 껐다 켜면 기본(운영)으로 돈다.
+# - MODE 0(운영) retain은 지우지 않는다(주기를 바꾼 운영 설정은 재부팅 뒤에도 유지되어야 한다).
+# - 대기 목록은 app_setting COLLECT_PENDING_KEY에 남겨 서버가 다시 켜져도 이어서 본다.
+COLLECT_CONFIRM_PACKETS = 2
+COLLECT_PENDING_KEY = "ultra_collect_pending"
+
+
+def _is_collect_mode(obj):
+    """설정 JSON이 초음파 수집(MODE 1)인가. MODE는 숫자·글자 모두 받는다."""
+    return str(obj.get("MODE", "")).strip() == "1"
+
 
 def ultrasonic_config(mode, commpath="0", period="600"):
     """초음파 MODE 0/1 retain 명령 JSON. 값이 잘못되면 ValueError(이유)."""
@@ -105,6 +122,11 @@ class MonitorService:
         self.device_stats = {}     # MAC → {"count", "last"}
         self.latest_device = ""
         self.configs = {}
+        # 화면 '현재 retain' 탭(2026-12-03): MAC → {"state": "present"|"deleted", "at": 시각, "how": 어떻게 알았는지}.
+        # 브로커는 구독하는 순간 남아 있는 retain을 모두 보내 준다. 그래서 연결 뒤 아무것도 못 받은 MAC은 '없음'으로 본다
+        # (connected_at으로 화면이 판단).
+        self.retain_state = {}
+        self.connected_at = ""
         self.connected = False
         self.mode = ""
         self.csv = CsvWriter()
@@ -116,6 +138,19 @@ class MonitorService:
         # 'auto'면 저장된 값으로 서버가 붙인 연결, 'manual'이면 수신 모니터의 연결 버튼.
         self.origin = ""
         self._vibration_logged = set()
+        # 수집 retain 삭제 대기: MAC → {"since", "packets", "source", "payload"}. self.lock과 따로 잠근다
+        # (_remember는 self.lock을 잡은 채 부르고, 삭제 스레드는 self.lock 없이 돈다).
+        self._collect_lock = threading.Lock()
+        self._clearing = set()
+        try:
+            saved = store.get_setting(COLLECT_PENDING_KEY) or {}
+        except Exception:
+            saved = {}
+        self._collect = {str(k): dict(v) for k, v in saved.items() if isinstance(v, dict)}
+
+    def _set_retain(self, mac, state, how):
+        """화면 '현재 retain' 탭용 상태를 바꾼다(present = 브로커에 있음, deleted = 지워짐). self.lock 안에서 부른다."""
+        self.retain_state[mac] = {"state": state, "at": datetime.now().strftime("%m-%d %H:%M:%S"), "how": how}
 
     def log(self, text):
         """시각을 붙여 로그 한 줄을 남긴다. 200줄을 넘으면 오래된 줄부터 버린다."""
@@ -139,6 +174,7 @@ class MonitorService:
             if str(obj.get("CONFIG", "")).strip() == "?":
                 return
             self.configs[mac] = obj
+            self._set_retain(mac, "present", "S/# 수신")
             if mac not in self.devices:
                 self.devices.append(mac)
             self.log(f"설정 수신 S/{mac}")
@@ -147,6 +183,12 @@ class MonitorService:
                     self.store.save_sensor_config(mac, obj, "retain 수신", only_if_changed=True)
                 except Exception as exc:
                     self.log(f"설정 JSON 저장 실패 {mac}: {exc}")
+            # 브로커에 수집 retain이 있으면(다른 프로그램이 보냈거나, 예전에 남은 것) 삭제 대기에 넣는다.
+            # 운영 등 다른 설정으로 바뀌었으면 대기를 푼다.
+            if _is_collect_mode(obj):
+                self._collect_start(mac, obj, "retain 수신", keep_existing=True)
+            else:
+                self._collect_cancel(mac, "수집이 아닌 설정으로 바뀜")
             return
         device = str(obj.get("dvicMacAddr") or obj.get("deviceId") or "").strip()
         if not mon.classify_ultrasonic(obj, topic):
@@ -180,6 +222,7 @@ class MonitorService:
         self._save(obj, device_id, sensor_hex, samples, meta, now)
         peak = int(np.argmax(samples))
         self.log(f"{device_id} ULTRASONIC N={len(samples)} 최대 M {float(samples[peak]):.4g} @ {float(freq[peak]):.1f} kHz")
+        self._collect_packet(device_id)
 
     def _save(self, obj, device, sensor_hex, samples, meta, now):
         """같은 패킷을 CSV 큐와 SQLite packet에 넣는다. 저장이 실패해도 로그만 남기고 수신은 계속한다."""
@@ -236,8 +279,16 @@ class MonitorService:
         """
         with self.lock:
             self.messages += 1
-        # STOP 2단계(retain 삭제)는 S/{MAC}에 빈 메시지를 보낸다. S/# 구독으로 되돌아오므로 JSON 오류로 보지 않는다.
+        # retain 삭제는 S/{MAC}에 빈 메시지다(이 웹의 수집 retain 삭제, 다른 프로그램의 삭제). S/# 구독으로 되돌아오므로
+        # JSON 오류로 보지 않는다. 브로커에 설정이 없어졌으므로 '현재 설정'과 삭제 대기도 지운다.
         if not msg.payload and str(msg.topic).startswith("S/"):
+            mac = str(msg.topic).split("/", 1)[1]
+            with self.lock:
+                self.configs.pop(mac, None)
+                # 이 웹이 지운 것이면 clear_retain이 '어떻게 지웠는지'를 이미 적었다(되돌아온 빈 메시지로 덮지 않음).
+                if self.retain_state.get(mac, {}).get("state") != "deleted":
+                    self._set_retain(mac, "deleted", "빈 메시지 수신(다른 프로그램이 삭제)")
+            self._collect_cancel(mac, "retain 삭제 확인")
             self.log(f"설정 retain 삭제 수신 {msg.topic}")
             return
         try:
@@ -279,6 +330,11 @@ class MonitorService:
         if "S/#" not in topics:
             topics.append("S/#")
         self._topics = topics
+        # 새 연결이면 브로커가 남은 retain을 처음부터 다시 보낸다. 이전 연결(다른 브로커일 수도 있음)의 값은 버린다.
+        with self.lock:
+            self.configs = {}
+            self.retain_state = {}
+            self.connected_at = ""
         self.client = client
         self.origin = origin
         self.host, self.port, self.topic = host, int(port), topic
@@ -315,6 +371,8 @@ class MonitorService:
             self.log(f"MQTT 연결 거절 {reason_code}")
             return
         client.subscribe([(item, self.qos) for item in self._topics])
+        # 이 시각 뒤 몇 초 안에 브로커가 남은 retain을 모두 보낸다(화면이 '받은 것 없음 = retain 없음'을 판단하는 기준).
+        self.connected_at = datetime.now().isoformat(timespec="seconds")
         self.connected = True
         self.mode = "MQTT"
         self.log(f"MQTT 구독 {', '.join(self._topics)} QoS={self.qos}")
@@ -423,11 +481,115 @@ class MonitorService:
             self.log(f"{label} S/{mac} QoS={qos} retain={retain}{ack} {text}")
             if retain:
                 self._save_config(mac, payload, label)
+                with self.lock:
+                    self.configs[mac] = dict(payload)
+                    self._set_retain(mac, "present", f"{label} 전송")
+                # 수집(MODE 1)이면 센서가 읽어 간 뒤 지우도록 대기에 넣고(카운트 새로 시작), 운영이면 대기를 푼다.
+                if _is_collect_mode(payload):
+                    self._collect_start(mac, payload, label)
+                else:
+                    self._collect_cancel(mac, f"{label} 전송")
         if failures:
             raise RuntimeError(
                 f"{label} 일부/전체 전송 실패: 성공 {len(macs) - len(failures)}/{len(macs)}, 실패 {', '.join(failures)}"
             )
         return text
+
+    # ---------------- 수집 retain 자동 삭제 (COLLECT_* 설명은 파일 위쪽) ----------------
+    def _collect_save(self):
+        """삭제 대기 목록을 app_setting에 남긴다(서버 재시작 뒤에도 이어서 본다). _collect_lock 안에서 부른다."""
+        try:
+            self.store.save_setting(COLLECT_PENDING_KEY, self._collect)
+        except Exception as exc:
+            self.log(f"수집 retain 대기 저장 실패: {exc}")
+
+    def _collect_start(self, mac, payload, source, keep_existing=False):
+        """수집 retain 삭제 대기를 시작한다. keep_existing=True면 이미 대기 중일 때 그대로 둔다(되돌아온 retain)."""
+        with self._collect_lock:
+            if keep_existing and mac in self._collect:
+                return
+            self._collect[mac] = {
+                "since": datetime.now().isoformat(timespec="seconds"),
+                "packets": 0,
+                "source": str(source),
+                "payload": dict(payload),
+            }
+            self._collect_save()
+        self.log(f"S/{mac} 수집 retain: 센서 데이터 {COLLECT_CONFIRM_PACKETS}건을 받으면 자동 삭제합니다({source})")
+
+    def _collect_cancel(self, mac, reason):
+        """삭제 대기를 푼다(운영으로 바뀜, 이미 지워짐 등). 대기 중이 아니면 아무것도 안 한다."""
+        with self._collect_lock:
+            if self._collect.pop(mac, None) is None:
+                return
+            self._collect_save()
+        self.log(f"S/{mac} 수집 retain 삭제 대기 해제: {reason}")
+
+    def _collect_packet(self, mac):
+        """대기 중인 MAC의 초음파 데이터를 셌다가 COLLECT_CONFIRM_PACKETS건이 되면 삭제를 시작한다.
+
+        _remember(paho 네트워크 스레드, self.lock 잡은 상태)에서 불린다. 삭제는 PUBACK을 기다려야 하는데
+        PUBACK은 바로 이 네트워크 스레드가 받으므로 여기서 기다리면 멈춘다. 그래서 따로 스레드를 띄운다.
+        """
+        with self._collect_lock:
+            item = self._collect.get(mac)
+            if item is None or mac in self._clearing:
+                return
+            item["packets"] = int(item.get("packets", 0)) + 1
+            self._collect_save()
+            if item["packets"] < COLLECT_CONFIRM_PACKETS:
+                return
+            self._clearing.add(mac)
+        threading.Thread(target=self._collect_clear_async, args=(mac,), daemon=True).start()
+
+    def _collect_clear_async(self, mac):
+        """자동 삭제 스레드. 실패하면 대기를 남겨 두고 다음 데이터가 올 때 다시 시도한다."""
+        try:
+            self.clear_retain(mac, f"수집 retain 자동 삭제(센서 데이터 {COLLECT_CONFIRM_PACKETS}건 확인)")
+        except Exception as exc:
+            self.log(f"S/{mac} 수집 retain 자동 삭제 실패: {exc} (다음 데이터에서 다시 시도)")
+        finally:
+            with self._collect_lock:
+                self._clearing.discard(mac)
+
+    def clear_retain(self, mac, label="retain 삭제(수동)"):
+        """S/{MAC}의 retain을 지운다: 빈 메시지를 QoS 1·retain으로 보내고 PUBACK을 기다린다(규격 1.8 'Retained 삭제').
+
+        sensor_config는 마지막 설정(수집이면 MODE 1)을 그대로 두고 action만 바꾼다. 지금 켜진 센서는 그 설정으로
+        계속 돌기 때문이다(센서 현황 연결 판정도 이 값을 쓴다).
+        """
+        mac = str(mac or "").strip()
+        self._require_connection([mac] if mac else [])
+        # 빈 메시지가 S/#로 되돌아오면 _on_message가 대기·현재 설정을 먼저 지울 수 있으므로, 보내기 전에 마지막 설정을 잡아 둔다.
+        with self._collect_lock:
+            payload = dict((self._collect.get(mac) or {}).get("payload") or {})
+        with self.lock:
+            payload = payload or dict(self.configs.get(mac) or {})
+        info = self.client.publish(f"S/{mac}", b"", qos=COMMAND_QOS, retain=True)
+        if info.rc != mqtt.MQTT_ERR_SUCCESS:
+            raise RuntimeError(f"{label} S/{mac} 전송 실패 rc={info.rc}")
+        info.wait_for_publish(timeout=PUBACK_TIMEOUT_S)
+        if not info.is_published():
+            raise RuntimeError(f"{label} S/{mac} PUBACK 시간 초과({PUBACK_TIMEOUT_S}초)")
+        with self._collect_lock:
+            self._collect.pop(mac, None)
+            self._collect_save()
+        with self.lock:
+            self.configs.pop(mac, None)
+            self._set_retain(mac, "deleted", label)
+        if payload:
+            self._save_config(mac, payload, f"{label} · 브로커 retain 없음")
+        self.log(f"{label} S/{mac} QoS={COMMAND_QOS} retain=True PUBACK 확인 (센서는 껐다 켜면 기본 설정으로 동작)")
+        return ""
+
+    def collect_pending(self):
+        """화면용 삭제 대기 목록 {MAC: {since, packets, need, source}}."""
+        with self._collect_lock:
+            return {
+                mac: {"since": item.get("since", ""), "packets": int(item.get("packets", 0)),
+                      "need": COLLECT_CONFIRM_PACKETS, "source": item.get("source", "")}
+                for mac, item in self._collect.items()
+            }
 
     def state(self, device=""):
         """연결 상태, MAC 목록, 고른(없으면 최근) MAC의 최신 스펙트럼을 한 덩어리로 돌려준다."""
@@ -452,7 +614,7 @@ class MonitorService:
                 "arrivals": {key: dict(value) for key, value in self.device_stats.items()},
                 "graph_devices": names,
                 "latest_device": self.latest_device,
-                "configs": self.configs,
+                "configs": dict(self.configs),
                 "csv_enabled": self.csv.enabled,
                 "csv_dir": str(self.csv.session_dir or ""),
                 "csv_saved": self.csv.saved,
@@ -462,6 +624,10 @@ class MonitorService:
             payload["names"] = self.store.display_names()
         except Exception:
             payload["names"] = {}
+        payload["collect_pending"] = self.collect_pending()
+        with self.lock:
+            payload["retain_state"] = {mac: dict(item) for mac, item in self.retain_state.items()}
+            payload["connected_at"] = self.connected_at
         payload["target"] = target
         payload["latest"] = self._view(record) if record else None
         return payload

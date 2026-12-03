@@ -11,8 +11,8 @@
         document.documentElement.setAttribute("data-theme", theme);
       })();
     </script>
-    <link rel="stylesheet" href="/static/style.css?v=37" />
-    <link rel="stylesheet" href="/static/theme.css?v=14" />
+    <link rel="stylesheet" href="/static/style.css?v=38" />
+    <link rel="stylesheet" href="/static/theme.css?v=15" />
   </head>
   <body>
     <header>
@@ -132,12 +132,36 @@
             <button type="button" class="secondary" id="query">
               현재 설정 조회
             </button>
+            <button type="button" class="secondary" id="clearRetain">
+              retain 삭제
+            </button>
           </div>
+          <!-- 수집(MODE 1) retain 자동 삭제 대기 목록(서버 monitor_service COLLECT_*). 센서 데이터 2건을 받으면 지운다. -->
+          <p class="field-note" id="collectInfo" hidden></p>
+          <!--
+            보낼 JSON / 현재 retain (2026-12-03, web_db 2026-11-27과 같은 모양). 탭 두 개가 한 자리를 나눠 쓴다.
+            - 보낼 JSON: 위 칸(MODE·COMMPATH·주기)으로 '설정 적용'이 보낼 JSON(칸을 바꾸면 바로 다시 채움, 읽기 전용).
+            - 현재 retain: 명령 대상 MAC 1대의 브로커 retain 상태. 있음(값·시각) / 지워짐(시각·어떻게) / 없음(연결 때 받은 것 없음).
+              수집(MODE 1) 자동 삭제 대기 중이면 '데이터 n/2건'도 보인다.
+            위 칸 오른쪽(jsonMeta)은 마지막으로 보낸 명령(시각·종류·대상).
+          -->
           <div class="cmd-section cmd-json">
-            <h3>보낸 JSON / 현재 설정</h3>
-            <pre id="preview" class="short">
-명령을 보내거나 MAC을 하나 체크하면 여기에 표시됩니다</pre
-            >
+            <div class="json-head">
+              <div class="json-tabs" role="tablist" aria-label="JSON 보기">
+                <button type="button" role="tab" class="json-tab active" data-json-tab="send" aria-selected="true">보낼 JSON</button>
+                <button type="button" role="tab" class="json-tab" data-json-tab="retain" aria-selected="false">현재 retain<i id="retainDot" class="json-dot" hidden></i></button>
+              </div>
+              <span id="jsonMeta" class="json-meta"></span>
+            </div>
+            <div class="json-pane" data-json-pane="send" role="tabpanel">
+              <pre id="sendJson" class="json-view"></pre>
+              <div class="json-foot"><span id="sendNote" class="json-note"></span></div>
+            </div>
+            <div class="json-pane" data-json-pane="retain" role="tabpanel" hidden>
+              <div id="retainBadge" class="retain-badge" hidden></div>
+              <pre id="retainJson" class="json-view"></pre>
+              <div class="json-foot"><span id="retainNote" class="json-note"></span></div>
+            </div>
           </div>
           <div class="cmd-section">
             <h3>표시 이름</h3>
@@ -197,6 +221,21 @@
               <button type="button" id="applyAxis">축 적용/고정</button>
               <button type="button" class="secondary" id="autoAxis">
                 축 자동
+              </button>
+            </div>
+            <!--
+              Y축 누적 최대(2026-12-03): 센서마다 Y축이 바뀌면 크기를 비교할 수 없어서,
+              지금까지 들어온 최대값까지 Y축을 넓히고 줄이지 않는다(모든 센서 공통). 'Y축 고정'을 켠 그래프는 그 범위가 우선이다.
+            -->
+            <div class="row">
+              <label class="check"
+                ><input id="yHold" type="checkbox" checked /><span
+                  >Y축 누적 최대 유지 (센서 공통, 줄지 않음)</span
+                ></label
+              >
+              <span class="hint" id="yHoldInfo"></span>
+              <button type="button" class="secondary" id="yHoldReset">
+                누적 초기화
               </button>
             </div>
           </div>
@@ -304,9 +343,9 @@
     <script src="/static/hammer.min.js"></script>
     <script src="/static/chartjs-plugin-zoom.min.js"></script>
     <script src="/static/api.js?v=1"></script>
-    <script src="/static/graph.js?v=18"></script>
+    <script src="/static/graph.js?v=20"></script>
     <script src="/static/theme.js?v=5"></script>
     <script src="/static/ultrasonic-db.js?v=4"></script>
-    <script src="/static/monitor.js?v=31"></script>
+    <script src="/static/monitor.js?v=34"></script>
   </body>
 </html>
