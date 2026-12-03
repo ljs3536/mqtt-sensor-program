@@ -13,7 +13,7 @@ async def monitor_connect(body: dict):
     """수신 모니터를 브로커에 연결한다."""
     host = str(body.get("host") or "127.0.0.1").strip()
     port = int(body.get("port") or 1883)
-    topic = str(body.get("topic") or "V/#,D/#").strip()
+    topic = str(body.get("topic") or "D/#").strip()  # 초음파 전용 기본(화면 기본값과 같음)
     csv_enabled = bool(body.get("csv_enabled", True))
     try:
         qos = subscribe_qos(body.get("qos"))

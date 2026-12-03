@@ -110,7 +110,7 @@ class MonitorService:
         self.csv = CsvWriter()
         self.host = "127.0.0.1"
         self.port = 1883
-        self.topic = "V/#,D/#"
+        self.topic = "D/#"  # 초음파 전용: 측정 토픽 D/#만(설정 S/#는 connect_mqtt가 늘 더한다)
         self.qos = DEFAULT_SUBSCRIBE_QOS
         self._topics = []
         # 'auto'면 저장된 값으로 서버가 붙인 연결, 'manual'이면 수신 모니터의 연결 버튼.
@@ -349,7 +349,7 @@ class MonitorService:
         self.connect_mqtt(
             str(cfg.get("host") or "127.0.0.1"),
             int(cfg.get("port") or 1883),
-            str(cfg.get("topic") or "V/#,D/#"),
+            str(cfg.get("topic") or "D/#"),
             csv_enabled=bool(cfg.get("csv", True)),
             background=True,
             origin="auto",

@@ -1,5 +1,5 @@
 /*
- * 초음파 그래프 Y축 단위 변환(M · mV · V · mPa) 및 dB SPL 보정(2026-12-02, docs/초음파_FFT_dBSPL_7단계_요약_NM.pdf).
+ * 초음파 그래프 Y축 단위 변환(M · mV · V · mPa) 및 dB SPL 보정(2026-12-02, docs/초음파-FFT-dBSPL-변환.md).
  * 진단모델(/model)과 센서 수신 모니터(/receiver) 두 화면이 함께 쓴다.
  *
  * 1. window.UltrasonicUnit: 위쪽 스펙트럼 그래프 Y축을 원본 M / 추정 ADC 전압(mV·V) / 추정 음압(mPa)으로 전환.

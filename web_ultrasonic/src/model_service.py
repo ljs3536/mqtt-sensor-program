@@ -161,8 +161,18 @@ class ModelService:
         self._last_error_log = {}
 
         _ensure_tables(store)
+        self._fail_orphan_training()
         self._seed_default_files()
         self._ensure_default_model()
+
+    def _fail_orphan_training(self):
+        """서버가 학습 도중 꺼졌으면 status='training' 행이 영원히 남는다(같은 이름도 못 씀).
+        서버 시작 때는 진행 중인 학습이 있을 수 없으므로 실패로 정리한다(이름 변경·삭제 가능해짐)."""
+        with self.store.lock:
+            self.store._conn.execute(
+                "UPDATE ai_model SET status = 'failed', error = '서버 재시작으로 학습이 중단됨' WHERE status = 'training'"
+            )
+            self.store._conn.commit()
 
     def _seed_default_files(self):
         """이미지 내 기본 모델 폴더(default_model/)가 있고 model_dir에 아직 없으면 복사한다(덮어쓰지 않음)."""

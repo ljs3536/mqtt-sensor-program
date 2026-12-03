@@ -16,7 +16,7 @@
 | AI 서버 | `ai_server_ultrasonic` (`uvicorn ai_server_ultrasonic.fast_server:app`, 기본 포트 8000). 학습 `/update`, 추론 `/infer` |
 | 메뉴 | 센서 현황 `/` · 센서 수신 모니터 `/receiver` · 진단모델 `/model` · 통계 `/dashboard` · 설정 `/settings` |
 | 지운 주소 | `/generator`, `/studio`, `/dashboard-old` → `/model`로 보낸다(307) |
-| 관련 문서 | DB 구조: `docs/web_ultrasonic-DB명세서.md` · 명령 규격: `docs/V070-retain-명령-점검.md` |
+| 관련 문서 | DB 구조: `docs/web_ultrasonic-DB명세서.md` · dB 변환: `docs/초음파-FFT-dBSPL-변환.md` · 패킷·명령 규격: `program/serial_mqtt_packet_spec.md`('초음파 신규'), 수신기 `program/new_receiver_V070_ultrasonic_period_guard.py` |
 
 ---
 
@@ -79,7 +79,7 @@
 
 ## 3. 추정 dB SPL 환산과 표시 단위
 
-근거: `docs/초음파_FFT_dBSPL_7단계_요약_NM.pdf`
+자세한 계산 과정과 근거는 `docs/초음파-FFT-dBSPL-변환.md`에 있다(원래 근거였던 'FFT → dB SPL 7단계 요약' PDF와 Knowles 데이터시트의 숫자를 옮겨 둠).
 
     추정 dB SPL(f) = 20·log10(M(f)) + 기준 상수(기본 63.4) + 주파수 보정(f)
 
@@ -91,7 +91,7 @@
 
 **주파수 보정 기본값 13점:** 새 DB이거나 '기본값으로'를 누르면 적용된다.
 
-- 출처: Knowles SPW0878LR5H-1 데이터시트(`docs/knowles_…pdf`) 5쪽 Figure 7의 NM 곡선을 읽은 값(±2 dB 정도)
+- 출처: Knowles SPW0878LR5H-1 데이터시트 5쪽 Figure 7의 NM 곡선을 읽은 값(±2 dB 정도). 읽은 감도 값은 변환 문서 3장
 - 보정 dB = 45 kHz 감도 19.8 − 그 주파수 감도
 
 | kHz | 25 | 30 | 35 | 40 | 45 | 50 | 55 | 59 | 62 | 65 | 70 | 75 | 80 |
@@ -194,6 +194,7 @@
 - **학습 점수:** AI 서버가 돌려준 점수 목록을 저장해 설정 > 진단모델의 분포 그래프에 쓴다.
 - **모델 파일:** `model_{id}.ckpt`, `model_{id}_prototype.npy`. 모델은 이름으로 관리하므로 한글·공백 이름도 안전하고, 이름을 바꿔도 파일은 그대로다.
 - **파일이 없을 때:** 추론하지 않는다. AI 서버가 기본 모델로 대신 추론하는 것을 막기 위해서다.
+- **학습 중 서버가 꺼지면:** 그 모델은 '학습 중'으로 남는다. 서버를 다시 켤 때 '실패'(서버 재시작으로 학습이 중단됨)로 정리하므로, 이름을 바꾸거나 지우고 다시 만들 수 있다.
 
 ## 5. 그래프 조작 (수신 모니터·진단모델 공통)
 

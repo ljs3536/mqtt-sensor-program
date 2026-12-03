@@ -184,7 +184,7 @@ erDiagram
 | `sample_count` | `INTEGER` | `NOT NULL DEFAULT 0` | 학습 데이터 수(최대 500, 기본 모델은 0) |
 | `score_min`, `score_max`, `score_mean` | `REAL` | `NULL` | 학습 데이터 점수 최소·최대·평균 |
 | `threshold` | `REAL` | `NULL` | 이상 판정 임계치(`score >= threshold` → 이상). 기본 모델은 처음 `0.01`, 학습 모델은 처음 `score_max`. 바꾸면 다음 추론부터 |
-| `status` | `TEXT` | `NOT NULL DEFAULT 'training'` | `'training'` / `'ready'` / `'failed'` |
+| `status` | `TEXT` | `NOT NULL DEFAULT 'training'` | `'training'` / `'ready'` / `'failed'`. 서버 시작 때 남아 있는 `'training'`은 `'failed'`(error '서버 재시작으로 학습이 중단됨')로 바꾼다 |
 | `error` | `TEXT` | `NOT NULL DEFAULT ''` | 학습 실패 이유(최대 500자) |
 | `created_at` | `TEXT` | `NOT NULL` | 생성 시작 시각 |
 | `trained_at` | `TEXT` | `NULL` | 학습 완료 시각 |
@@ -406,6 +406,7 @@ erDiagram
    - MAC이 빈 `device` 행을 지운다.
 2. **`ModelService.__init__()`**
    - `ai_model`·`ai_model_packet`·`ai_infer`를 같은 정의로 한 번 더 확인한다(`_ensure_tables`).
+   - 학습 도중 서버가 꺼져 남은 `status = 'training'` 행을 `'failed'`로 정리한다(`_fail_orphan_training`).
    - **표 정의를 바꿀 때는 `store.py`와 `model_service.py`를 함께 고친다.**
    - 기본 모델 파일 복사(Docker 첫 실행)와 기본 모델 행 등록을 한다.
 3. **`UltraStatsService.start_hourly_scheduler()`:** 집계 안 된 패킷이 있거나 보정 해시가 다르면 백그라운드에서 집계한다.
