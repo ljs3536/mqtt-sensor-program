@@ -36,3 +36,6 @@ web_ultrasonic/models/*
 web_ultrasonic/sensor.sqlite
 web_ultrasonic/sensor.sqlite-wal
 web_ultrasonic/sensor.sqlite-shm
+# web_ultrasonic Docker(2026-12-03): 서버 데이터 폴더, 옮기기 묶음(docker/make_bundle_ultrasonic.py 결과)
+sensor_web_ultrasonic/
+docker-bundle-ultrasonic/

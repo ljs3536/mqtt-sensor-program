@@ -51,6 +51,7 @@ MEMS 보정 JSON 두 개는 웹이 읽고 쓰는 파일이다. 로컬 실행 때
 | `sensor.sqlite*` | 로컬 실행 때 DB (git에 안 올림)                                                                                                  |
 | `site_files/`    | 로컬 실행 때 평면도·센서 사진                                                                                                    |
 | `data_csv_web/`  | 로컬 실행 때 수신 CSV (git에 안 올림)                                                                                            |
+| `Dockerfile`, `docker-compose.yml`, `requirements.txt` | Docker 이미지(웹)와 웹 + AI 두 컨테이너 구성, 웹 패키지 목록 (아래 3.1)                                    |
 
 AI 서버(`ai_server_ultrasonic`)가 꺼져 있어도 수신·저장은 된다. 진단모델 학습·테스트와 실시간 자동 추론만 멈춘다.
 
@@ -91,6 +92,7 @@ AI 서버(`ai_server_ultrasonic`)가 꺼져 있어도 수신·저장은 된다. 
 | `docker/make_bundle.py`     | 웹 이미지 빌드 + 저장 → `docker-bundle/` (`sensor-web.tar` + `docker-compose.yml`) |
 | `docker/entrypoint.sh`      | 컨테이너 시작 스크립트 (CSV 폴더 주인으로 실행)                                    |
 | `docker-compose.yml`        | 운영 서버에서 웹 컨테이너 띄우는 파일 (포트 8060 → 컨테이너 안 8060)               |
+| `docker/make_bundle_ultrasonic.py` | 초음파 웹 + AI 이미지 빌드 + 저장 → `docker-bundle-ultrasonic/` (`sensor-ultra.tar` + `docker-compose.yml`, 아래 3.1) |
 | `docker-bundle/`, `deploy/` | 빌드 결과, 운영에 가져갈 설정 DB (git에 안 올림)                                   |
 | `data_csv_web/`             | 로컬 실행 때 `web_db`가 쌓는 수신 CSV (git에 안 올림)                              |
 | `docs/`                     | 문서 (아래 4)                                                                      |
@@ -168,7 +170,36 @@ docker compose up -d --force-recreate
 ```
 
 - 자세한 절차는 [docs/운영-배포-절차.md](docs/운영-배포-절차.md)에 있다.
-- `web_mqtt`에도 `Dockerfile`이 있다. `web_ultrasonic`용 Dockerfile은 아직 없다.
+- `web_mqtt`에도 `Dockerfile`이 있다.
+
+### 3.1 초음파 (`web_ultrasonic` + `ai_server_ultrasonic`, 개발 서버)
+
+웹과 AI 서버를 컨테이너 두 개로 띄운다. 운영에도 같은 구성으로 쓸 수 있다.
+
+```bat
+python docker\make_bundle_ultrasonic.py              :: 두 이미지 빌드 + 저장
+python docker\make_bundle_ultrasonic.py --web-only   :: 웹만 바뀌었을 때(AI 이미지는 있는 것 사용)
+```
+
+- 결과: `docker-bundle-ultrasonic\sensor-ultra.tar`(이미지 `sensor-ultra-web`, `sensor-ultra-ai`), `docker-compose.yml`
+
+서버에서는 두 파일을 같은 폴더에 두고 다음을 실행한다. 접속 주소는 `http://서버:8083`이다.
+
+```sh
+docker load -i sensor-ultra.tar
+docker compose up -d --force-recreate
+```
+
+| 항목 | 내용 |
+| --- | --- |
+| 파일 | `web_ultrasonic/Dockerfile`, `ai_server_ultrasonic/Dockerfile`(각각 옆의 `Dockerfile.dockerignore`), `web_ultrasonic/docker-compose.yml` |
+| 데이터 | 서버의 `./sensor_web_ultrasonic/` 한 폴더: DB, `site_files/`, `data_csv_web/`, `models/` |
+| 모델 폴더 | 웹 `/data/models`와 AI `/data/models`가 같은 서버 폴더(`./sensor_web_ultrasonic/models`)다. 웹이 요청에 이 경로를 넣어 보낸다 |
+| 기본 모델 | 웹 이미지에 담겨 있다. `models/`에 없을 때만 첫 실행에 복사한다(덮어쓰지 않음) |
+| 포트 | 웹만 8083을 연다. AI 서버는 compose 안에서만 보인다(`AI_SERVER_URL=http://ultra-ai:8000`) |
+| 같이 두기 | `sensor-web`(8060, `./sensor_web_db`)과 이름·폴더·포트가 겹치지 않는다 |
+| MQTT | 화면에서 연결할 때 브로커 주소를 넣는다. 같은 서버의 브로커면 `host.docker.internal` |
+| 메모리 | AI 서버는 워커 8개(추론 4 + 학습 4)가 각자 torch를 올린다. 모자라면 `fast_server.py`의 `INFER_WORKERS`, `TRAIN_WORKERS`를 줄인다 |
 
 ## 4. 문서 (`docs/`)
 

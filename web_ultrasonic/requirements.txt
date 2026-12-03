@@ -1,0 +1,13 @@
+# web_ultrasonic(초음파 전용 웹 서버) 패키지. Docker 이미지(web_ultrasonic/Dockerfile)는 이것만 설치한다.
+# web_db/requirements.txt와 같은 버전(개발 PC .venv에서 시험한 값)으로 고정한다.
+#   fastapi          HTTP 서버(pydantic 포함)
+#   uvicorn          실행기
+#   python-multipart 평면도·센서 사진 업로드(UploadFile)
+#   paho-mqtt        MQTT 수신·설정 명령
+#   numpy            추정 dB SPL 변환, 매시간 통계
+# 진단모델 학습·추론(torch)은 이 서버가 아니라 AI 서버(ai_server_ultrasonic) 컨테이너가 한다.
+fastapi==0.162.0
+uvicorn==0.54.0
+python-multipart==0.0.33
+paho-mqtt==2.2.0
+numpy==2.4.6

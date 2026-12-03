@@ -1,0 +1,20 @@
+# web_ultrasonic/Dockerfile 전용 제외 목록(BuildKit은 'Dockerfile 이름.dockerignore'가 있으면 루트 .dockerignore 대신 이것을 쓴다).
+# 이미지에는 web_ultrasonic 소스·화면, 기본 모델 두 파일, docker/entrypoint.sh만 들어간다.
+# 그래서 '전부 빼고 필요한 것만 들여보내는' 방식으로 쓴다.
+*
+!docker/entrypoint.sh
+!web_ultrasonic/
+
+# web_ultrasonic 안에서도 실행 데이터는 뺀다(서버에서는 /data 볼륨에 따로 있다).
+web_ultrasonic/sensor.sqlite*
+web_ultrasonic/site_files
+web_ultrasonic/data_csv_web
+web_ultrasonic/Dockerfile*
+web_ultrasonic/docker-compose.yml
+**/__pycache__
+**/*.pyc
+
+# 진단모델 폴더는 기본 모델 두 파일만(나머지 model_N.*은 로컬에서 만든 시험 모델).
+web_ultrasonic/models/*
+!web_ultrasonic/models/default.ckpt
+!web_ultrasonic/models/default_prototype.npy

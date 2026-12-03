@@ -1,0 +1,53 @@
+# 초음파 전용 웹(web_ultrasonic) + 초음파 AI 서버(ai_server_ultrasonic). 개발 서버용(운영도 같은 구성으로 쓸 수 있다).
+# 서버에는 이 파일과 sensor-ultra.tar 두 개만 두면 된다(만들기: 소스 PC에서 python docker/make_bundle_ultrasonic.py).
+#
+#   docker load -i sensor-ultra.tar
+#   docker compose up -d --force-recreate      → http://<서버 주소>:8083
+# --force-recreate: 새 tar를 load 해도 이미지 이름이 같으면 옛 이미지로 계속 돌 수 있어 컨테이너를 새로 만든다
+# (데이터는 바깥 폴더라 그대로).
+#
+# 이 파일이 있는 폴더 기준으로 아래 폴더 하나를 쓴다. 처음이면 비어 있는 DB와 기본 모델로 시작한다.
+#   ./sensor_web_ultrasonic/                 DB(sensor.sqlite), site_files/(평면도·센서 사진)
+#   ./sensor_web_ultrasonic/data_csv_web/    수신 CSV
+#   ./sensor_web_ultrasonic/models/          진단모델 파일. 웹과 AI 서버가 같은 경로(/data/models)로 같이 본다.
+# web_db·web_mqtt(sensor-web, ./sensor_web_db, 포트 8060)와 폴더·컨테이너 이름·포트가 겹치지 않으므로
+# 같은 서버, 같은 폴더에 함께 둬도 된다.
+#
+# 포트: 웹만 서버 밖으로 연다(8083). 바꾸려면 "8083:8083"의 앞쪽(서버 쪽)만 고친다.
+#       AI 서버는 이 compose 안에서만 보인다(웹이 http://ultra-ai:8000 으로 부른다). 서버에 이미 다른 AI 서버(8000)가
+#       떠 있어도 겹치지 않는다.
+# MQTT 브로커 주소는 화면 '수신 모니터'에서 연결할 때 넣는다(서버가 기억해 다시 켜져도 자동 연결).
+#       같은 서버의 브로커면 host.docker.internal(127.0.0.1은 컨테이너 자신).
+# 실행 사용자: 웹은 ./sensor_web_ultrasonic/data_csv_web 주인과 같은 사용자로 돈다(이미지 안 시작 스크립트).
+#       AI 서버는 root로 돌며 models/에 모델 파일을 쓴다(웹은 읽기·삭제만 하므로 문제없다).
+name: sensor-ultra
+
+services:
+  web:
+    image: sensor-ultra-web:latest
+    container_name: sensor-ultra-web
+    restart: unless-stopped
+    ports:
+      - "8083:8083"
+    environment:
+      # 학습·추론을 부를 AI 서버 주소(아래 ultra-ai 서비스). 모델 폴더 경로는 웹이 요청에 넣어 준다(/data/models).
+      AI_SERVER_URL: http://ultra-ai:8000
+    volumes:
+      - ./sensor_web_ultrasonic:/data
+    extra_hosts:
+      # Linux에서도 host.docker.internal 이 서버 PC를 가리키게 한다(Windows·Mac은 기본 제공).
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - ultra-ai
+
+  # 서비스 이름(ultra-ai)이 compose 안 주소가 된다(웹의 AI_SERVER_URL).
+  ultra-ai:
+    image: sensor-ultra-ai:latest
+    container_name: sensor-ultra-ai
+    restart: unless-stopped
+    # 포트를 서버 밖으로 열지 않는다(웹만 부른다). 직접 시험하려면 아래 주석을 푼다.
+    # ports:
+    #   - "127.0.0.1:8000:8000"
+    volumes:
+      # 웹과 같은 폴더·같은 경로여야 한다(학습 saveUrl·추론 url이 /data/models로 온다).
+      - ./sensor_web_ultrasonic/models:/data/models
