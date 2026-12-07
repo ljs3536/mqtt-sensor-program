@@ -490,10 +490,66 @@ $("overlayChecked").addEventListener("change", redraw);
 window.onUltrasonicDbSaved = () => { app.cache.clear(); redraw(); drawTest(); };
 $("dClear").onclick = () => dList.clear();
 
-/* ---------------- 모델 생성 모달 ---------------- */
+/* ---------------- 모델 생성 모달 ----------------
+ * 2026-12-04 학습을 백그라운드 작업으로 바꿨다.
+ * - '모델 생성' → POST /api/model/train 이 바로 돌아온다. 그 뒤 1.5초마다 GET /api/model/train/{id}로 상태를 묻는다.
+ * - 학습 중에도 창을 닫을 수 있다(학습은 서버에서 계속). 닫은 채로 끝나면 결과 창을 다시 연다.
+ * - '학습 중지' = POST /api/model/train/{id}/cancel (AI 서버 학습 프로세스 종료).
+ * - 화면을 새로 열면 GET /api/model/train/job 으로 진행 중인 학습에 다시 붙는다(resumeTrainJob).
+ * - 예상 시간: 서버 estimate_train_seconds와 같은 식(계수 app.trainCfg.cost, 서버 보정값 factor).
+ */
 const dialog = $("trainDialog");
-let training = false;
+let trainWatch = null; // {id, name, timer} 상태를 묻고 있는 학습
+function trainBusy(on) {
+  $("trainButton").hidden = on;
+  $("trainCancel").hidden = on;
+  $("trainStop").hidden = !on;
+  $("trainStop").disabled = false;
+  $("trainProgress").hidden = !on;
+  $("modelName").disabled = on;
+  dialog.querySelectorAll(".param-grid input").forEach((el) => { el.disabled = on; });
+}
+/** 지금 입력값의 예상 학습 시간(초). 서버 estimate_train_seconds와 같은 식. 설정을 못 받았으면 null. */
+function trainEstimate() {
+  const cfg = app.trainCfg;
+  if (!cfg || !cfg.cost) return null;
+  const c = cfg.cost;
+  const n = (id) => Math.max(1, Number($(id).value) || 1);
+  const batch = n("support") + 2 * n("query");
+  const raw = c.base_s + n("epochs") * c.per_epoch_s * (batch / c.ref_batch) ** c.batch_exp * (n("filter") / c.ref_filters) ** c.filter_exp;
+  return raw * (cfg.factor || 1);
+}
+function fmtSec(sec) {
+  if (sec == null) return "-";
+  if (sec < 90) return `${Math.round(sec)}초`;
+  const m = Math.floor(sec / 60), s = Math.round(sec % 60);
+  return sec < 3600 ? `${m}분${s ? ` ${s}초` : ""}` : `${Math.floor(m / 60)}시간 ${m % 60}분`;
+}
+/** 예상 시간 줄을 다시 쓰고, 제한 시간을 넘으면 생성 버튼을 끈다. 돌려주는 값: 생성 가능 여부. */
+function showTrainEstimate() {
+  const box = $("trainEstimate");
+  const est = trainEstimate();
+  if (est == null) { box.textContent = ""; box.dataset.tone = ""; return true; }
+  const limit = app.trainCfg.timeout_s;
+  const tuned = app.trainCfg.factor && Math.abs(app.trainCfg.factor - 1) > 0.05 ? " · 이 서버의 최근 학습으로 보정" : "";
+  if (est > limit) {
+    box.textContent = `예상 학습 시간 약 ${fmtSec(est)} — 제한 ${fmtSec(limit)}을 넘어 만들 수 없습니다. 반복·Support·Query·필터를 줄이세요.`;
+    box.dataset.tone = "bad";
+    return false;
+  }
+  box.textContent = `예상 학습 시간 약 ${fmtSec(est)} (제한 ${fmtSec(limit)}${tuned})` + (est > 300 ? " — 오래 걸립니다. 그동안 실시간 자동 추론이 느려질 수 있습니다." : "");
+  box.dataset.tone = est > 300 ? "warn" : "";
+  return true;
+}
+function refreshTrainButton() {
+  const over = dList.checked.size > TRAIN_MAX;
+  const fits = showTrainEstimate();
+  $("trainButton").disabled = over || !fits;
+}
+["support", "query", "filter", "epochs"].forEach((id) => $(id).addEventListener("input", () => { if (!trainWatch) refreshTrainButton(); }));
+
 function openTrain() {
+  if (trainWatch) { dialog.showModal(); return; } // 학습 중이면 진행 창을 다시 보여 준다
   const mac = dList.sensor();
   if (!mac) return alert("센서를 고르세요.");
   if (!dList.checked.size) return alert("학습에 쓸 정상 데이터를 체크하세요.");
@@ -506,17 +562,81 @@ function openTrain() {
   $("trainDone").hidden = true;
   $("trainFoot").hidden = false;
   $("trainAfter").hidden = true;
-  $("trainButton").disabled = over;
+  trainBusy(false);
+  refreshTrainButton();
   dialog.showModal();
   $("modelName").focus();
 }
 $("openTrain").onclick = openTrain;
-const closeTrain = () => { if (!training) dialog.close(); };
+const closeTrain = () => dialog.close(); // 학습 중에도 닫을 수 있다(학습은 서버에서 계속)
 $("trainClose").onclick = closeTrain;
 $("trainCancel").onclick = closeTrain;
 $("afterClose").onclick = closeTrain;
-dialog.addEventListener("cancel", (event) => { if (training) event.preventDefault(); }); // 학습 중에는 Esc로 닫지 않는다
-$("modelName").addEventListener("keydown", (event) => { if (event.key === "Enter") $("trainButton").click(); });
+$("modelName").addEventListener("keydown", (event) => { if (event.key === "Enter" && !$("trainButton").disabled && !$("trainButton").hidden) $("trainButton").click(); });
+
+/** 학습 상태를 1.5초마다 묻는다. 끝나면(ready/failed/canceled) 결과를 보여 준다. */
+function watchTrain(id, name) {
+  if (trainWatch) clearTimeout(trainWatch.timer);
+  trainWatch = { id, name, timer: null };
+  trainBusy(true);
+  $("trainDone").hidden = true;
+  $("trainFoot").hidden = false;
+  $("trainAfter").hidden = true;
+  const tick = async () => {
+    if (!trainWatch || trainWatch.id !== id) return;
+    let m;
+    try {
+      m = await getJson(`/api/model/train/${id}`);
+    } catch (error) {
+      // 모델이 지워졌거나(400) 서버가 잠깐 안 될 때. 지워졌으면 끝, 아니면 계속 묻는다.
+      if (/없습니다/.test(error.message)) return finishTrain(null, error.message);
+      setLine($("trainResult"), `상태 확인 실패, 다시 시도합니다: ${error.message}`, "bad");
+      trainWatch.timer = setTimeout(tick, 3000);
+      return;
+    }
+    if (m.status === "training") {
+      const job = m.job || {};
+      const elapsed = job.elapsed_s ?? 0, est = job.estimate_s || 0;
+      const pct = est ? Math.min(95, (elapsed / est) * 100) : 50;
+      $("trainProgressFill").style.width = `${pct}%`;
+      $("trainProgress").classList.toggle("over", est > 0 && elapsed > est);
+      setLine($("trainResult"), `'${m.name}' 학습 중… ${fmtSec(elapsed)} / 예상 약 ${fmtSec(est)}` +
+        (est && elapsed > est * 1.5 ? " (예상보다 오래 걸립니다)" : "") + " · 창을 닫아도 학습은 계속됩니다", "busy");
+      trainWatch.timer = setTimeout(tick, 1500);
+      return;
+    }
+    finishTrain(m);
+  };
+  tick();
+}
+function finishTrain(m, message) {
+  const wasOpen = dialog.open;
+  if (trainWatch) clearTimeout(trainWatch.timer);
+  trainWatch = null;
+  trainBusy(false);
+  $("trainProgressFill").style.width = "0";
+  if (!m) {
+    setLine($("trainResult"), message || "학습 상태를 알 수 없습니다", "bad");
+  } else if (m.status === "ready") {
+    setLine($("trainResult"), "");
+    $("trainDone").hidden = false;
+    $("trainDone").innerHTML = `<b>'${esc(m.name)}'</b> 생성 완료 (${fmtSec(m.train_seconds)}${m.train_estimate ? `, 예상 ${fmtSec(m.train_estimate)}` : ""})<br>` +
+      `학습 ${m.sample_count}건 · 점수 최소 ${fmt(m.score_min)} · 평균 ${fmt(m.score_mean)} · 최대 ${fmt(m.score_max)}<br>임계치 ${fmt(m.threshold)} (학습 점수 최댓값)`;
+    $("trainFoot").hidden = true;
+    $("trainAfter").hidden = false;
+    $("modelName").value = "";
+    app.modelId = m.id;
+    app.lastTrained = m;
+  } else {
+    const label = m.status === "canceled" ? "학습을 취소했습니다" : "모델 생성 실패";
+    setLine($("trainResult"), `'${m.name}' ${label}${m.error && m.status !== "canceled" ? `: ${m.error}` : ""}`, m.status === "canceled" ? "" : "bad");
+    refreshTrainButton();
+  }
+  loadTestModels();
+  showSensorNote();
+  loadTrainConfig(); // 보정값(factor)이 바뀌었을 수 있다
+  if (!wasOpen) dialog.showModal(); // 닫은 채로 끝났으면 결과를 보여 준다
+}
 
 $("trainButton").onclick = async () => {
   const name = $("modelName").value.trim();
@@ -526,37 +646,46 @@ $("trainButton").onclick = async () => {
     lr: Number($("learningRate").value), support: $("support").value, query: $("query").value,
     filters: $("filter").value, epochs: $("epochs").value,
   };
-  training = true;
   $("trainButton").disabled = true;
-  $("trainCancel").disabled = true;
-  $("trainClose").disabled = true;
-  const started = Date.now();
-  const timer = setInterval(() => setLine($("trainResult"), `학습 중… ${Math.round((Date.now() - started) / 1000)}초 (창을 닫지 마세요)`, "busy"), 1000);
-  setLine($("trainResult"), "학습 중…", "busy");
+  setLine($("trainResult"), "학습 시작 요청 중…", "busy");
   try {
     const { response, data } = await postJson("/api/model/train", body);
     if (!response.ok) throw new Error(data.detail || "모델 생성 실패");
-    setLine($("trainResult"), "");
-    $("trainDone").hidden = false;
-    $("trainDone").innerHTML = `<b>'${esc(data.name)}'</b> 생성 완료 (${Math.round((Date.now() - started) / 1000)}초)<br>` +
-      `학습 ${data.sample_count}건 · 점수 최소 ${fmt(data.score_min)} · 평균 ${fmt(data.score_mean)} · 최대 ${fmt(data.score_max)}<br>임계치 ${fmt(data.threshold)} (학습 점수 최댓값)`;
-    $("trainFoot").hidden = true;
-    $("trainAfter").hidden = false;
-    $("modelName").value = "";
-    app.modelId = data.id;
-    app.lastTrained = data;
-    loadTestModels();
-    showSensorNote();
+    watchTrain(data.id, data.name);
   } catch (error) {
     setLine($("trainResult"), error.message, "bad");
-  } finally {
-    clearInterval(timer);
-    training = false;
-    $("trainButton").disabled = false;
-    $("trainCancel").disabled = false;
-    $("trainClose").disabled = false;
+    refreshTrainButton();
   }
 };
+$("trainStop").onclick = async () => {
+  if (!trainWatch) return;
+  if (!confirm(`'${trainWatch.name}' 학습을 중지할까요?\n지금까지 학습한 내용은 버려지고 모델은 '취소됨'으로 남습니다.`)) return;
+  $("trainStop").disabled = true;
+  const { response, data } = await postJson(`/api/model/train/${trainWatch.id}/cancel`, {});
+  if (!response.ok) {
+    $("trainStop").disabled = false;
+    setLine($("trainResult"), data.detail || "학습 중지 실패", "bad");
+  }
+  // 결과(canceled)는 상태 확인(watchTrain)이 받아 보여 준다.
+};
+
+/** 학습 설정(제한 시간·예상 시간 계수·보정값)을 받는다. */
+async function loadTrainConfig() {
+  try {
+    const data = await getJson("/api/model/status");
+    app.trainCfg = data.train || null;
+  } catch (_error) { /* 예상 시간만 안 보인다 */ }
+}
+/** 화면을 새로 열었을 때 서버에서 돌고 있는 학습이 있으면 진행 창으로 다시 붙는다. */
+async function resumeTrainJob(job) {
+  if (!job || !job.model_id || trainWatch) return;
+  $("trainSummary").className = "dlg-summary";
+  $("trainSummary").innerHTML = `진행 중인 학습: <b>${esc(job.name)}</b><br>센서 ${esc(deviceName(job.mac))} (${esc(job.mac)}) · 시작 ${when(job.started_at)}`;
+  $("trainEstimate").textContent = "";
+  setLine($("trainResult"), "");
+  dialog.showModal();
+  watchTrain(job.model_id, job.name);
+}
 $("afterManage").onclick = () => {
   // 설정 > 진단모델에서 방금 만든 모델을 골라 연다(model-manage.js가 'model-manage-focus'를 한 번 읽는다).
   try { sessionStorage.setItem("model-manage-focus", String(app.modelId || "")); } catch (_error) { /* 막혀도 화면은 열린다 */ }
@@ -908,6 +1037,8 @@ async function loadStatus() {
     if (d.query != null) $("query").value = d.query;
     if (d.filters != null) $("filter").value = d.filters;
     if (d.epochs != null) $("epochs").value = d.epochs;
+    app.trainCfg = data.train || null;
+    if (data.train && data.train.job) resumeTrainJob(data.train.job);
   } catch (_error) {
     chip.dataset.ok = "0";
     chip.textContent = "AI 서버 상태 확인 실패";

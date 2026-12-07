@@ -4,6 +4,10 @@
     학습: POST {AI}/update  {location, sensorData: ["v|v|…", …], saveUrl, nFilters, nSupport, nQuery, lr, epochs}
           → {ok, scores[], min, max, mean}. 모델 파일 {saveUrl}/{location}.ckpt, {location}_prototype.npy
     추론: POST {AI}/infer   {location, sensorData: "v|v|…", url}  → {ok, score}
+    취소: POST {AI}/update/cancel {location} → {ok, cancelled}  (2026-12-04, 학습 프로세스를 끝낸다)
+- 학습은 백그라운드 작업이다(2026-12-04). POST /api/model/train은 바로 돌아오고, 화면이 상태를 묻는다.
+  한 번에 1개, 예상 시간이 제한 시간(AI_TRAIN_TIMEOUT_S, 기본 3600초)을 넘으면 시작 거절, 넘기면 AI 쪽도 끝낸다.
+  취소·실패·시간 초과 때는 모델 파일을 지운다. 상태: training → ready / failed / canceled.
 - sensorData는 초음파 패킷의 FFT 크기 M 320점(센서가 보낸 원본)을 '|'로 이은 글자다. LDMS와 같은 형식.
 - 기본 모델(default): file_key='default', mac='*', 초기 임계치 0.01.
   모델 파일(default.ckpt, default_prototype.npy)은 site_files와 같은 규칙으로 모델 폴더에 둔다:
@@ -35,9 +39,46 @@ from web_ultrasonic.src import ultrasonic_db
 from web_ultrasonic.src.paths import DB_FILE, DEFAULT_MODEL_SEED_DIR, MODEL_DIR
 
 AI_SERVER_URL = os.environ.get("AI_SERVER_URL", "").strip() or "http://127.0.0.1:8000"
-TRAIN_TIMEOUT_S = 1800
+
+
+def _env_int(name, default, low):
+    try:
+        return max(low, int(os.environ.get(name, "").strip() or default))
+    except ValueError:
+        return default
+
+
+# 학습 제한 시간(초). 2026-12-04 학습을 백그라운드 작업으로 바꾸면서 30분 → 60분, 환경변수 AI_TRAIN_TIMEOUT_S로 바꿀 수 있다.
+# 넘기면 AI 서버에 취소를 보내 학습 프로세스를 끝내고 모델을 '실패'로 둔다.
+TRAIN_TIMEOUT_S = _env_int("AI_TRAIN_TIMEOUT_S", 3600, 60)
 INFER_TIMEOUT_S = 120
+# 학습 데이터 상한. 학습 시간과는 거의 무관하다(학습은 데이터 수와 상관없이 epoch마다 20번,
+# support + 2×query 건씩 뽑아 쓴다. 2026-12-04 실측: 20건·100건·500건 모두 약 8초).
+# 요청 크기(500건 ≈ 2 MB)·학습 데이터 연결 행 수를 묶어 두는 안전장치다.
 MAX_TRAIN_PACKETS = 500
+
+# 학습 예상 시간 = (BASE + epochs × PER_EPOCH × (배치/REF_BATCH)^BATCH_EXP × (filters/REF_FILTERS)^FILTER_EXP) × 보정
+#   배치 = support + 2×query (정상 support + 정상 query + 가짜 이상 query)
+#   계수는 2026-12-04 이 PC(로컬 AI 서버, CPU)에서 잰 값으로 맞췄다:
+#     기본(5/8/20/20) 8.0초 · epochs 100 38.6초 · support/query 20/40 25.4초 · filters 64 26.7초
+#   서버 CPU가 다르면 시간이 달라지므로, 최근에 끝난 학습의 '실제 시간 ÷ 계산 시간' 중앙값으로 보정한다(_train_factor).
+TRAIN_COST = {"base_s": 0.35, "per_epoch_s": 0.3825, "ref_batch": 21, "batch_exp": 0.76,
+              "ref_filters": 20, "filter_exp": 1.06}
+TRAIN_FACTOR_SAMPLES = 5  # 보정에 쓰는 최근 학습 수
+
+
+def _fmt_seconds(sec):
+    """안내 문구용 시간 표시(90초 미만은 초, 그 위는 분)."""
+    return f"{sec:.0f}초" if sec < 90 else f"{sec / 60:.0f}분"
+
+
+def estimate_train_seconds(params, factor=1.0):
+    """학습 파라미터로 예상 학습 시간(초)을 계산한다. 화면(model.js trainEstimate)도 같은 식을 쓴다."""
+    c = TRAIN_COST
+    batch = int(params["support"]) + 2 * int(params["query"])
+    raw = c["base_s"] + int(params["epochs"]) * c["per_epoch_s"] \
+        * (batch / c["ref_batch"]) ** c["batch_exp"] * (int(params["filters"]) / c["ref_filters"]) ** c["filter_exp"]
+    return raw * float(factor or 1.0)
 IDS_LIMIT = 5000  # 목록 '조회 결과 전체 선택'이 한 번에 받는 id 수 상한
 AUTO_INFER_QUEUE_SIZE = 200
 AUTO_INFER_ERROR_LOG_INTERVAL_S = 30.0
@@ -103,6 +144,11 @@ def _ensure_tables(store):
         cols = {row["name"] for row in store._conn.execute("PRAGMA table_info(ai_model)")}
         if "train_scores" not in cols:
             store._conn.execute("ALTER TABLE ai_model ADD COLUMN train_scores TEXT NOT NULL DEFAULT ''")
+        # 학습에 실제로 걸린 시간(초)과 시작 때 계산한 예상 시간(초). 예상 시간 보정용(2026-12-04).
+        if "train_seconds" not in cols:
+            store._conn.execute("ALTER TABLE ai_model ADD COLUMN train_seconds REAL")
+        if "train_estimate" not in cols:
+            store._conn.execute("ALTER TABLE ai_model ADD COLUMN train_estimate REAL")
         store._conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_infer_packet_source ON ai_infer(packet_id, source, id)")
         store._conn.commit()
 
@@ -159,6 +205,10 @@ class ModelService:
         self._log_fn = None
         self._warned_missing = set()
         self._last_error_log = {}
+        # 백그라운드 학습 작업(한 번에 1개). 2026-12-04.
+        # {model_id, name, mac, file_key, estimate_s, started_at, started(monotonic), cancel(Event), thread}
+        self._train_lock = threading.Lock()
+        self._train_job = None
 
         _ensure_tables(store)
         self._fail_orphan_training()
@@ -167,12 +217,40 @@ class ModelService:
 
     def _fail_orphan_training(self):
         """서버가 학습 도중 꺼졌으면 status='training' 행이 영원히 남는다(같은 이름도 못 씀).
-        서버 시작 때는 진행 중인 학습이 있을 수 없으므로 실패로 정리한다(이름 변경·삭제 가능해짐)."""
+        서버 시작 때는 진행 중인 학습이 있을 수 없으므로 실패로 정리한다(이름 변경·삭제 가능해짐).
+
+        2026-12-04: AI 서버는 웹이 꺼져도 그 학습을 계속 돌리다가 나중에 모델 파일을 저장한다.
+        DB는 '실패'인데 파일만 생기지 않도록, 뒤에서(시작을 늦추지 않게) AI 서버에 취소를 보내고 남은 파일을 지운다.
+        """
         with self.store.lock:
+            rows = self.store._conn.execute("SELECT id, file_key FROM ai_model WHERE status = 'training'").fetchall()
             self.store._conn.execute(
                 "UPDATE ai_model SET status = 'failed', error = '서버 재시작으로 학습이 중단됨' WHERE status = 'training'"
             )
             self.store._conn.commit()
+        keys = [r["file_key"] for r in rows if r["file_key"] and r["file_key"] != DEFAULT_MODEL_KEY]
+        if keys:
+            threading.Thread(target=self._cancel_orphans, args=(keys,), name="train-orphan", daemon=True).start()
+
+    def _cancel_orphans(self, keys):
+        for key in keys:
+            try:
+                _post_ai("/update/cancel", {"location": key}, 5, ai_url=self.ai_url)
+            except Exception:
+                pass  # AI 서버가 꺼졌거나 예전 버전(취소 없음)이면 넘어간다
+            self._remove_files(key)
+
+    def _remove_files(self, file_key):
+        """모델 파일 두 개를 지운다(없으면 넘어감). 기본 모델 파일은 절대 지우지 않는다."""
+        if not file_key or file_key == DEFAULT_MODEL_KEY:
+            return
+        for path in self._files(file_key):
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                pass
 
     def _seed_default_files(self):
         """이미지 내 기본 모델 폴더(default_model/)가 있고 model_dir에 아직 없으면 복사한다(덮어쓰지 않음)."""
@@ -584,8 +662,86 @@ class ModelService:
             raise ValueError(f"모델 {model_id}이(가) 없습니다")
         return dict(row)
 
+    # ---------------- 학습(백그라운드 작업) ----------------
+    def _train_factor(self):
+        """예상 시간 보정값 = 최근 학습들의 '실제 시간 ÷ 계산 시간(보정 전)' 중앙값. 기록이 없으면 1.
+        서버 CPU가 측정한 PC와 달라도 몇 번 학습하면 그 서버에 맞춰진다. 0.2~10 사이로 묶는다."""
+        with self.store.lock:
+            rows = self.store._conn.execute(
+                """SELECT params, train_seconds FROM ai_model
+                   WHERE status = 'ready' AND train_seconds > 0 ORDER BY id DESC LIMIT ?""",
+                (TRAIN_FACTOR_SAMPLES,),
+            ).fetchall()
+        ratios = []
+        for row in rows:
+            try:
+                raw = estimate_train_seconds(json.loads(row["params"] or "{}"))
+            except (KeyError, TypeError, ValueError):
+                continue
+            if raw > 0:
+                ratios.append(float(row["train_seconds"]) / raw)
+        # 1~2건으로는 맞추지 않는다. 워커의 첫 학습은 라이브러리 준비로 2배쯤 더 걸려서(2026-12-04 실측 16초/8초)
+        # 한 건만으로 보정하면 예상 시간이 크게 틀어진다. 3건 이상 쌓이면 중앙값이 그런 튀는 값을 걸러 준다.
+        if len(ratios) < 3:
+            return 1.0
+        return float(min(10.0, max(0.2, np.median(ratios))))
+
+    def train_config(self):
+        """화면용 학습 설정: 제한 시간, 예상 시간 계수와 보정값, 데이터 상한, 지금 학습 작업."""
+        return {"timeout_s": TRAIN_TIMEOUT_S, "cost": TRAIN_COST, "factor": round(self._train_factor(), 3),
+                "max_packets": MAX_TRAIN_PACKETS, "job": self.train_job()}
+
+    def train_job(self):
+        """지금 돌고 있는 학습 작업(없으면 None). 경과·예상 시간 포함."""
+        with self._train_lock:
+            job = self._train_job
+            if job is None:
+                return None
+            return {
+                "model_id": job["model_id"], "name": job["name"], "mac": job["mac"],
+                "estimate_s": round(job["estimate_s"], 1), "started_at": job["started_at"],
+                "elapsed_s": round(time.monotonic() - job["started"], 1), "timeout_s": TRAIN_TIMEOUT_S,
+                "cancel_requested": job["cancel"].is_set(),
+            }
+
+    def train_progress(self, model_id):
+        """학습 상태 확인(화면이 1~2초마다 부른다). 모델 상세 + 진행 중이면 job."""
+        item = self.model_detail(model_id)
+        job = self.train_job()
+        item["job"] = job if job and job["model_id"] == item["id"] else None
+        return item
+
+    def train_cancel(self, model_id):
+        """학습 취소. AI 서버에 취소를 보내고(학습 프로세스 종료), 모델을 '취소됨'으로 둔다.
+        AI 서버가 예전 버전이라 취소를 못 해도, 결과가 와도 버리고 파일을 지운다(cancel 표시)."""
+        model = self._model(model_id)
+        with self._train_lock:
+            job = self._train_job
+            if job is None or job["model_id"] != model["id"]:
+                raise ValueError(f"모델 '{model['name']}'은(는) 학습 중이 아닙니다")
+            job["cancel"].set()
+        with self.store.lock:
+            self.store._conn.execute(
+                "UPDATE ai_model SET status = 'canceled', error = '사용자가 학습을 취소함' WHERE id = ? AND status = 'training'",
+                (model["id"],),
+            )
+            self.store._conn.commit()
+        ai_cancelled = False
+        try:
+            ai_cancelled = bool(_post_ai("/update/cancel", {"location": model["file_key"]}, 10, ai_url=self.ai_url)
+                                .get("cancelled"))
+        except Exception as exc:
+            self._emit_log(f"학습 취소를 AI 서버에 보내지 못함({model['name']}): {exc}. 결과가 오면 버립니다")
+        return {"id": model["id"], "name": model["name"], "status": "canceled", "ai_cancelled": ai_cancelled}
+
     def train(self, body):
-        """고른 패킷으로 모델을 만든다(AI 서버 /update). 끝날 때까지 기다린다(데이터·반복 수에 따라 수십 초~수 분)."""
+        """고른 패킷으로 모델 학습을 시작한다(AI 서버 /update). 바로 돌아오고 학습은 뒤에서 돈다.
+
+        2026-12-04 백그라운드 작업으로 바꿨다(예전: 요청 하나로 최대 30분 기다림).
+        - 한 번에 학습 1개만. 돌고 있으면 거절한다(CPU를 나눠 서로 느려지고 실시간 자동 추론도 밀린다).
+        - 예상 시간이 제한 시간(TRAIN_TIMEOUT_S)을 넘으면 시작하지 않는다.
+        - 화면은 /api/model/train/{id}로 상태를 묻고, /api/model/train/{id}/cancel로 취소한다.
+        """
         name = str(body.get("name") or "").strip()
         if not name:
             raise ValueError("모델명을 입력하세요")
@@ -617,49 +773,118 @@ class ModelService:
         other = [r["id"] for r in rows if r["mac"] != mac]
         if other:
             raise ValueError(f"다른 센서의 데이터가 섞여 있습니다(패킷 {other[:5]})")
+        estimate = estimate_train_seconds(params, self._train_factor())
+        if estimate > TRAIN_TIMEOUT_S:
+            raise ValueError(
+                f"예상 학습 시간(약 {_fmt_seconds(estimate)})이 제한 시간({_fmt_seconds(TRAIN_TIMEOUT_S)})을 넘습니다. "
+                "반복·Support·Query·필터를 줄이세요"
+            )
         signals = [self._signal_text(r) for r in rows]
 
-        with self.store.lock:
-            if self.store._conn.execute("SELECT 1 FROM ai_model WHERE name = ?", (name,)).fetchone():
-                raise ValueError(f"같은 이름의 모델이 있습니다: {name}")
-            cursor = self.store._conn.execute(
-                "INSERT INTO ai_model(name, mac, model_type, params, sample_count, status, created_at) VALUES (?,?,?,?,?,?,?)",
-                (name, mac, "CNN", json.dumps(params), len(ids), "training", _now()),
-            )
-            model_id = int(cursor.lastrowid)
-            file_key = f"model_{model_id}"
-            self.store._conn.execute("UPDATE ai_model SET file_key = ? WHERE id = ?", (file_key, model_id))
-            self.store._conn.executemany(
-                "INSERT INTO ai_model_packet(model_id, packet_id) VALUES (?, ?)", [(model_id, i) for i in ids]
-            )
-            self.store._conn.commit()
-
-        self.model_dir.mkdir(parents=True, exist_ok=True)
+        # 작업 자리를 먼저 잡는다(두 요청이 동시에 와도 하나만 통과). DB 넣기가 실패하면 자리를 돌려놓는다.
+        with self._train_lock:
+            if self._train_job is not None:
+                raise ValueError(f"다른 모델이 학습 중입니다: '{self._train_job['name']}'. 끝나거나 취소한 뒤 다시 시도하세요")
+            self._train_job = {"model_id": None, "name": name, "mac": mac, "file_key": "", "estimate_s": estimate,
+                               "started_at": _now(), "started": time.monotonic(), "cancel": threading.Event()}
         try:
-            result = _post_ai("/update", {
-                "location": file_key, "sensorData": signals, "saveUrl": self.ai_model_dir,
-                "nFilters": params["filters"], "nSupport": params["support"], "nQuery": params["query"],
-                "lr": params["lr"], "epochs": params["epochs"],
-            }, TRAIN_TIMEOUT_S, ai_url=self.ai_url)
-        except Exception as exc:
             with self.store.lock:
-                self.store._conn.execute(
-                    "UPDATE ai_model SET status = 'failed', error = ? WHERE id = ?", (str(exc)[:500], model_id)
+                if self.store._conn.execute("SELECT 1 FROM ai_model WHERE name = ?", (name,)).fetchone():
+                    raise ValueError(f"같은 이름의 모델이 있습니다: {name}")
+                cursor = self.store._conn.execute(
+                    """INSERT INTO ai_model(name, mac, model_type, params, sample_count, status, created_at, train_estimate)
+                       VALUES (?,?,?,?,?,?,?,?)""",
+                    (name, mac, "CNN", json.dumps(params), len(ids), "training", _now(), round(estimate, 1)),
+                )
+                model_id = int(cursor.lastrowid)
+                file_key = f"model_{model_id}"
+                self.store._conn.execute("UPDATE ai_model SET file_key = ? WHERE id = ?", (file_key, model_id))
+                self.store._conn.executemany(
+                    "INSERT INTO ai_model_packet(model_id, packet_id) VALUES (?, ?)", [(model_id, i) for i in ids]
                 )
                 self.store._conn.commit()
+        except Exception:
+            with self._train_lock:
+                self._train_job = None
             raise
-        threshold = float(result.get("max"))
-        # 학습 점수 목록은 분포 그래프용으로 남긴다(최대 2000개, 소수 6자리).
-        scores = [round(float(s), 6) for s in (result.get("scores") or []) if np.isfinite(float(s))][:2000]
+
+        self.model_dir.mkdir(parents=True, exist_ok=True)
+        body_ai = {
+            "location": file_key, "sensorData": signals, "saveUrl": self.ai_model_dir,
+            "nFilters": params["filters"], "nSupport": params["support"], "nQuery": params["query"],
+            "lr": params["lr"], "epochs": params["epochs"],
+        }
+        with self._train_lock:
+            job = self._train_job
+            job.update(model_id=model_id, file_key=file_key, started=time.monotonic())
+            job["thread"] = threading.Thread(target=self._train_run, args=(job, body_ai), name=f"train-{model_id}",
+                                             daemon=True)
+            job["thread"].start()
+        self._emit_log(f"모델 학습 시작: '{name}' ({mac}, {len(ids)}건, 예상 약 {estimate:.0f}초)")
+        return self.train_progress(model_id)
+
+    def _train_run(self, job, body_ai):
+        """학습 작업 스레드: AI 서버 /update를 기다리고 결과를 DB에 쓴다. 어떤 경우에도 작업 자리를 비운다."""
+        model_id, file_key = job["model_id"], job["file_key"]
+        try:
+            try:
+                result = _post_ai("/update", body_ai, TRAIN_TIMEOUT_S, ai_url=self.ai_url)
+                error = None
+            except Exception as exc:
+                result, error = None, str(exc)
+            seconds = time.monotonic() - job["started"]
+
+            if job["cancel"].is_set():
+                # 취소: 결과가 와도 버린다. 취소 직전에 저장됐거나 반쪽으로 남은 파일도 지운다.
+                self._remove_files(file_key)
+                self._finish_train(model_id, "canceled", "사용자가 학습을 취소함")
+                self._emit_log(f"모델 학습 취소: '{job['name']}' ({seconds:.0f}초)")
+                return
+            if error is not None:
+                if "시간 초과" in error or "timed out" in error:
+                    # 웹이 기다리기를 그만둬도 AI 서버는 계속 학습한다. 끝내고 파일을 지운다.
+                    try:
+                        _post_ai("/update/cancel", {"location": file_key}, 10, ai_url=self.ai_url)
+                    except Exception:
+                        pass
+                    error = f"제한 시간({_fmt_seconds(TRAIN_TIMEOUT_S)})을 넘겨 학습을 중단함"
+                self._remove_files(file_key)
+                self._finish_train(model_id, "failed", error[:500])
+                self._emit_log(f"모델 학습 실패: '{job['name']}': {error}")
+                return
+
+            threshold = float(result.get("max"))
+            # 학습 점수 목록은 분포 그래프용으로 남긴다(최대 2000개, 소수 6자리).
+            scores = [round(float(s), 6) for s in (result.get("scores") or []) if np.isfinite(float(s))][:2000]
+            with self.store.lock:
+                self.store._conn.execute(
+                    """UPDATE ai_model SET status = 'ready', error = '', score_min = ?, score_max = ?, score_mean = ?,
+                       threshold = ?, trained_at = ?, train_scores = ?, train_seconds = ? WHERE id = ? AND status = 'training'""",
+                    (float(result.get("min")), threshold, float(result.get("mean")), threshold, _now(),
+                     json.dumps(scores), round(seconds, 1), model_id),
+                )
+                done =self.store._conn.execute("SELECT status FROM ai_model WHERE id = ?", (model_id,)).fetchone()
+                self.store._conn.commit()
+            if done is None or done["status"] != "ready":
+                # 결과가 오는 사이에 취소·삭제됐다. 방금 저장된 파일은 쓸 곳이 없으니 지운다.
+                self._remove_files(file_key)
+                return
+            self._emit_log(f"모델 학습 완료: '{job['name']}' ({seconds:.0f}초, 예상 {job['estimate_s']:.0f}초)")
+        except Exception as exc:  # 결과 형식 오류 등. 'training'으로 남지 않게 한다.
+            self._remove_files(file_key)
+            self._finish_train(model_id, "failed", f"학습 결과 처리 오류: {exc}"[:500])
+        finally:
+            with self._train_lock:
+                if self._train_job is job:
+                    self._train_job = None
+
+    def _finish_train(self, model_id, status, error):
         with self.store.lock:
             self.store._conn.execute(
-                """UPDATE ai_model SET status = 'ready', error = '', score_min = ?, score_max = ?, score_mean = ?,
-                   threshold = ?, trained_at = ?, train_scores = ? WHERE id = ?""",
-                (float(result.get("min")), threshold, float(result.get("mean")), threshold, _now(),
-                 json.dumps(scores), model_id),
+                "UPDATE ai_model SET status = ?, error = ? WHERE id = ? AND status IN ('training', 'canceled')",
+                (status, error, model_id),
             )
             self.store._conn.commit()
-        return self.model_detail(model_id)
 
     def model_detail(self, model_id, mac=""):
         """모델 하나의 상세(모델 생성·관리 탭 오른쪽 칸).
@@ -761,6 +986,10 @@ class ModelService:
         model = self._model(model_id)
         if model.get("file_key") == DEFAULT_MODEL_KEY:
             raise ValueError("기본 모델(default)은 삭제할 수 없습니다")
+        job = self.train_job()
+        if job and job["model_id"] == model["id"]:
+            # 학습 중인 모델: 먼저 취소한다(AI 서버 학습 종료). 학습 스레드는 결과를 버리고 파일을 지운다.
+            self.train_cancel(model["id"])
         with self.store.lock:
             # 이 모델을 실시간 적용 중이던 센서는 기본 모델(NULL)로 되돌린다.
             self.store._conn.execute("UPDATE device SET active_model_id = NULL WHERE active_model_id = ?", (model["id"],))

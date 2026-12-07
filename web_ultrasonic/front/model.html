@@ -674,6 +674,37 @@
         border-radius: 8px;
         padding: 8px 10px;
       }
+      /* 학습 예상 시간·진행 막대(2026-12-04 학습 백그라운드화) */
+      .train-estimate[data-tone="warn"] {
+        color: #b45309;
+        font-weight: 700;
+      }
+      .train-estimate[data-tone="bad"] {
+        color: #dc2626;
+        font-weight: 700;
+      }
+      .train-progress[hidden] {
+        display: none;
+      }
+      .train-progress-bar {
+        height: 8px;
+        border-radius: 4px;
+        background: #e5ebf2;
+        overflow: hidden;
+      }
+      .train-progress-bar span {
+        display: block;
+        height: 100%;
+        width: 0;
+        background: #1f6aa5;
+        transition: width 0.8s linear;
+      }
+      .train-progress.over .train-progress-bar span {
+        background: #d97706;
+      }
+      html[data-theme="dark"] .train-progress-bar {
+        background: #333;
+      }
       html[data-theme="gray"] .tab-bar {
         border-color: #aeb8c0;
       }
@@ -793,7 +824,7 @@
         <a href="/">센서 현황</a>
         <a href="/receiver">센서 수신 모니터</a>
         <a href="/model" class="active">진단모델</a>
-        <a href="/dashboard">통계</a>
+        <!-- 통계 메뉴 숨김(2026-12-04). 다시 보이려면 이 주석을 풀고 src/routes/pages.py STATS_PAGE_ENABLED = True <a href="/dashboard">통계</a> -->
         <a href="/settings">설정</a>
       </nav>
     </header>
@@ -1340,19 +1371,27 @@
             ><input id="epochs" type="number" value="20" min="1" />
           </div>
           <p class="chart-note">
-            입력은 FFT 크기 M 320점(센서 원본)입니다. 반복이 많을수록 오래
-            걸립니다.
+            입력은 FFT 크기 M 320점(센서 원본)입니다. 학습 시간은 데이터 수가
+            아니라 반복·Support·Query·필터에 따라 늘어납니다.
           </p>
         </details>
+        <!-- 예상 학습 시간(2026-12-04). 값을 바꿀 때마다 다시 계산. 제한 시간을 넘으면 생성 버튼이 꺼진다. -->
+        <p class="chart-note train-estimate" id="trainEstimate" style="margin: 0"></p>
         <p class="chart-note" style="margin: 0">
-          AI 서버에서 학습이 끝날 때까지 기다립니다(수십 초~수 분). 임계치는
-          학습 점수 최댓값으로 정해지고, 설정 > 진단모델에서 바꿀 수 있습니다.
+          학습은 AI 서버에서 뒤에서 돕니다. 창을 닫아도 계속되고, 끝나면 결과
+          창이 다시 열립니다. 한 번에 1개만 학습합니다. 임계치는 학습 점수
+          최댓값으로 정해지고, 설정 > 진단모델에서 바꿀 수 있습니다.
         </p>
+        <!-- 진행 막대: 경과 ÷ 예상 시간(AI 서버가 진행률을 주지 않아 예상 시간 기준, 끝나기 전에는 95%에서 멈춤) -->
+        <div class="train-progress" id="trainProgress" hidden>
+          <div class="train-progress-bar"><span id="trainProgressFill"></span></div>
+        </div>
         <p class="result-line" id="trainResult" style="margin: 0"></p>
         <div class="dlg-done" id="trainDone" hidden></div>
       </div>
       <div class="dlg-foot" id="trainFoot">
         <button type="button" class="secondary" id="trainCancel">취소</button>
+        <button type="button" class="stop" id="trainStop" hidden>학습 중지</button>
         <button type="button" class="go" id="trainButton">모델 생성</button>
       </div>
       <div class="dlg-foot" id="trainAfter" hidden>
@@ -1371,6 +1410,6 @@
     <script src="/static/graph.js?v=20"></script>
     <script src="/static/theme.js?v=5"></script>
     <script src="/static/ultrasonic-db.js?v=4"></script>
-    <script src="/static/model.js?v=20"></script>
+    <script src="/static/model.js?v=21"></script>
   </body>
 </html>

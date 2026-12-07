@@ -46,6 +46,19 @@
       .bar-fill { width: 100%; background: linear-gradient(180deg, #1f77b4, #145388); border-radius: 4px 4px 0 0; transition: height 0.25s; }
       .bar-fill.peak { background: linear-gradient(180deg, #d97706, #b45309); }
       .bar-fill.mid { background: linear-gradient(180deg, #0d9488, #0f766e); }
+      .bar-fill.delta { background: linear-gradient(180deg, #ea580c, #c2410c); }
+      .bar-fill.floor { background: linear-gradient(180deg, #64748b, #475569); }
+      /* ΔdB 강조(표시만, 판정 아님): +3 dB 이상 주황, +6 dB 이상 빨강, -3 dB 이하 파랑 */
+      .delta-mid { color: #c2410c !important; }
+      .delta-hi { color: #dc2626 !important; }
+      .delta-low { color: #2563eb !important; }
+      .sc-pill b em { font-style: normal; font-size: 12px; margin-left: 4px; color: #5d6e80; }
+      .base-line { font-size: 11px; color: #5d6e80; }
+      .base-ctl { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: #5d6e80; }
+      .base-ctl input { width: 54px; height: 30px; text-align: right; }
+      .base-ctl button, .modal-base button { height: 30px; padding: 0 10px; font-size: 12px; }
+      .modal-base { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12px; color: #5d6e80; }
+      .modal-table td.ref { color: #8a97a5; }
       .bar-name { font-size: 12px; font-weight: 700; color: #1c2833; margin-top: 6px; text-align: center; max-width: 108px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .bar-mac { font-size: 10px; color: #64748b; text-align: center; max-width: 108px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -68,10 +81,12 @@
       .sc-pill b { display: block; font-size: 14px; color: #1c2833; margin-top: 2px; font-variant-numeric: tabular-nums; }
       .sc-pill small { display: block; font-size: 10px; color: #64748b; }
 
-      .band-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; font-size: 11px; }
+      .band-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; font-size: 11px; }
       .band-box { border-left: 3px solid #1f77b4; background: #f8fafc; padding: 4px 8px; border-radius: 0 5px 5px 0; }
       .band-box.mid { border-left-color: #0d9488; }
       .band-box.high { border-left-color: #7c3aed; }
+      .band-box.ref { border-left-color: #94a3b8; }
+      .band-row .band-box b { font-size: 12px; color: #5d6e80; }
       .band-box span { display: block; color: #5d6e80; }
       .band-box b { font-size: 13px; color: #1c2833; font-variant-numeric: tabular-nums; }
 
@@ -116,7 +131,11 @@
       html[data-theme="dark"] .sc-pill small,
       html[data-theme="dark"] .band-box span,
       html[data-theme="dark"] .mini-box h4,
-      html[data-theme="dark"] .bar-mac { color: #a8b3bf; }
+      html[data-theme="dark"] .bar-mac,
+      html[data-theme="dark"] .base-line,
+      html[data-theme="dark"] .base-ctl,
+      html[data-theme="dark"] .modal-base,
+      html[data-theme="dark"] .sc-pill b em { color: #a8b3bf; }
       html[data-theme="dark"] .kpi,
       html[data-theme="dark"] .sensor-card,
       html[data-theme="dark"] .modal-card { background: #222; border-color: #3a3a3a; }
@@ -144,6 +163,7 @@
         .sensor-grid { grid-template-columns: 1fr; }
         .mini-charts { grid-template-columns: 1fr; }
         .sc-stats { grid-template-columns: 1fr; }
+        .band-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       }
     </style>
   </head>
@@ -162,7 +182,7 @@
       <section class="card">
         <div class="dash-top">
           <div>
-            <h1>초음파 매시간 통계 (추정 dB SPL)</h1>
+            <h1>초음파 매시간 통계 (추정 dB SPL · 피크 · 바닥 잡음 · ΔdB)</h1>
             <p class="dash-meta" id="dashMeta">통계를 불러오는 중…</p>
           </div>
           <div class="dash-controls">
@@ -174,6 +194,10 @@
             </div>
             <button type="button" class="secondary" id="refreshNow" title="아직 집계되지 않은 새 패킷을 지금 즉시 집계합니다">지금 집계</button>
             <button type="button" class="secondary" id="rebuildAll" title="현재 dB SPL 보정값 기준으로 전체 패킷을 다시 집계합니다">전체 재계산</button>
+            <span class="base-ctl" title="ΔdB 기준 기간: 센서마다 첫 집계 시각(또는 직접 다시 잡은 시각)부터 이 일수 동안의 피크·바닥 Leq와 비교합니다">
+              ΔdB 기준 <input type="number" id="baseDays" min="1" max="90" step="1" value="7" />일
+              <button type="button" class="secondary" id="baseDaysSave">저장</button>
+            </span>
           </div>
         </div>
       </section>
@@ -182,11 +206,12 @@
 
       <section class="card">
         <div class="bar-head">
-          <h2>센서별 추정 dB SPL 비교 (높은 순)</h2>
+          <h2>센서별 비교 (높은 순)</h2>
           <div class="seg" id="barMetricSeg" role="tablist" aria-label="비교 지표">
-            <button type="button" data-metric="overall_db" class="active">① 전체 합산 dB</button>
-            <button type="button" data-metric="peak_db_max">② 최대 피크 dB</button>
-            <button type="button" data-metric="band_mid_db">③ 핵심 누출 대역(35~50 kHz)</button>
+            <button type="button" data-metric="delta_peak_db" class="active" title="센서마다 자기 기준 기간 대비 피크 Leq 변화. 센서끼리 비교해도 되는 유일한 값">기준 대비 Δ피크</button>
+            <button type="button" data-metric="peak_db" title="기간 피크 dB의 Leq(에너지 평균). 교정 전 추정값">피크 dB</button>
+            <button type="button" data-metric="floor_db" title="보정 전 스펙트럼 중앙값. 배경·전기 잡음 수준">바닥 잡음</button>
+            <button type="button" data-metric="band_mid_db" title="35~50 kHz 합산. 바닥 잡음이 대부분이라 참고용">35~50 kHz (참고)</button>
           </div>
         </div>
         <div id="barChart" class="bar-chart"></div>
@@ -208,9 +233,10 @@
         <div class="modal-body">
           <div class="modal-bar">
             <div class="seg" id="modalMetricSeg">
-              <button type="button" data-view="overall" class="active">①·② 합산 / 피크 dB SPL</button>
-              <button type="button" data-view="bands">③ 주파수 대역별 dB</button>
-              <button type="button" data-view="freq">② 피크 주파수 (kHz)</button>
+              <button type="button" data-view="level" class="active">피크 · 바닥 dB</button>
+              <button type="button" data-view="delta">기준 대비 ΔdB</button>
+              <button type="button" data-view="freq">피크 주파수 (kHz)</button>
+              <button type="button" data-view="bands">합산·대역 (참고)</button>
             </div>
             <div class="dash-controls">
               <div class="seg" id="modalPeriodSeg">
@@ -225,6 +251,11 @@
               </div>
             </div>
           </div>
+          <div class="modal-base">
+            <span id="modalBase"></span>
+            <button type="button" class="secondary" id="baseReset" title="설비 수리·센서 이동 뒤처럼 지금 상태를 새 정상으로 볼 때">기준 다시 잡기 (지금부터)</button>
+            <button type="button" class="secondary" id="baseAuto" title="첫 집계 시각부터 자동으로 기준을 잡습니다">자동 기준으로</button>
+          </div>
           <div class="modal-plot"><canvas id="modalCanvas"></canvas></div>
           <div class="modal-table-wrap">
             <table class="modal-table">
@@ -232,14 +263,19 @@
                 <tr>
                   <th>시각</th>
                   <th>패킷</th>
-                  <th>합산 dB(평균)</th>
-                  <th>합산 dB(최대)</th>
-                  <th>피크 dB(평균)</th>
-                  <th>피크 dB(최대)</th>
+                  <th title="에너지 평균">피크 Leq</th>
+                  <th title="상위 10% 값(간헐적으로 큰 소리)">L10</th>
+                  <th title="하위 10% 값(배경)">L90</th>
+                  <th>피크 최대</th>
                   <th>피크 kHz</th>
-                  <th>25~35 kHz</th>
-                  <th>35~50 kHz</th>
-                  <th>50~88.8 kHz</th>
+                  <th title="보정 전 스펙트럼 중앙값">바닥 잡음</th>
+                  <th title="피크 − 바닥 잡음">돌출</th>
+                  <th>Δ피크</th>
+                  <th>Δ바닥</th>
+                  <th title="참고 지표">합산(참고)</th>
+                  <th>25~35k</th>
+                  <th>35~50k</th>
+                  <th>50~88.8k</th>
                 </tr>
               </thead>
               <tbody id="modalTableBody"></tbody>
@@ -252,6 +288,6 @@
     <script src="/static/chart.umd.min.js"></script>
     <script src="/static/api.js?v=1"></script>
     <script src="/static/theme.js?v=5"></script>
-    <script src="/static/dashboard.js?v=1"></script>
+    <script src="/static/dashboard.js?v=2"></script>
   </body>
 </html>

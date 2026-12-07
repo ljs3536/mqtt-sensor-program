@@ -26,6 +26,7 @@ def model_status():
         "defaults": DEFAULT_PARAMS,
         "auto_infer": service.auto_infer_config(),
         "default_model": service.default_model(),
+        "train": service.train_config(),
     }
 
 
@@ -83,8 +84,28 @@ def model_rename(model_id: int, body: dict):
 
 @router.post("/api/model/train")
 def model_train(body: dict):
-    """체크한 패킷으로 모델 생성. 끝날 때까지 기다린다(def라 스레드 풀에서 돈다)."""
+    """체크한 패킷으로 모델 학습 시작(2026-12-04 백그라운드). 바로 돌아오고({…모델, job}) 학습은 뒤에서 돈다.
+    다른 학습이 돌고 있거나 예상 시간이 제한 시간을 넘으면 400."""
     return _run(service.train, body)
+
+
+@router.get("/api/model/train/job")
+def model_train_job():
+    """지금 돌고 있는 학습 작업(없으면 null). 화면을 새로 열었을 때 진행 중인 학습에 다시 붙는 데 쓴다.
+    /api/model/train/{model_id}보다 먼저 선언해야 'job'이 모델 id로 읽히지 않는다."""
+    return {"job": service.train_job()}
+
+
+@router.get("/api/model/train/{model_id}")
+def model_train_progress(model_id: int):
+    """학습 상태: 모델 상세(status = training/ready/failed/canceled) + 진행 중이면 job(경과·예상 시간)."""
+    return _run(service.train_progress, model_id)
+
+
+@router.post("/api/model/train/{model_id}/cancel")
+def model_train_cancel(model_id: int):
+    """학습 취소. AI 서버의 학습 프로세스를 끝내고 모델을 '취소됨'으로 둔다."""
+    return _run(service.train_cancel, model_id)
 
 
 @router.post("/api/model/infer")

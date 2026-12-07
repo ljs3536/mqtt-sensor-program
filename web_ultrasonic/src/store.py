@@ -176,6 +176,9 @@ class Store(SiteMixin):
                 band_low_db REAL,
                 band_mid_db REAL,
                 band_high_db REAL,
+                floor_db REAL,
+                prominence_db REAL,
+                peak_hist TEXT NOT NULL DEFAULT '',
                 first_at TEXT NOT NULL,
                 last_at TEXT NOT NULL,
                 first_id INTEGER NOT NULL,
@@ -208,6 +211,10 @@ class Store(SiteMixin):
             ("packet", "source", "TEXT NOT NULL DEFAULT ''"),
             ("ai_infer", "source", "TEXT NOT NULL DEFAULT 'auto'"),
             ("ai_model", "train_scores", "TEXT NOT NULL DEFAULT ''"),
+            # 2026-12-04 통계 개편: 바닥 잡음 dB, 피크 돌출 dB, 피크 dB 히스토그램(L10·L90). 값은 전체 재집계 때 채운다.
+            ("ultra_stat", "floor_db", "REAL"),
+            ("ultra_stat", "prominence_db", "REAL"),
+            ("ultra_stat", "peak_hist", "TEXT NOT NULL DEFAULT ''"),
         ):
             columns = {row["name"] for row in self._conn.execute(f"PRAGMA table_info({table})")}
             if name not in columns:

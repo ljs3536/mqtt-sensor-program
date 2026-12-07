@@ -16,7 +16,10 @@
   const esc = (text) => String(text ?? "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
   const fmt = (value, digits = 4) => (value == null || value === "" ? "-" : Number(value).toFixed(digits));
   const when = (text) => String(text || "").replace("T", " ").slice(0, 19);
-  const STATUS_TEXT = { ready: "사용 가능", training: "학습 중", failed: "실패" };
+  const STATUS_TEXT = { ready: "사용 가능", training: "학습 중", failed: "실패", canceled: "취소됨" };
+  // 학습 중인 모델을 보고 있으면 3초마다 상세를 다시 읽는다(2026-12-04 학습 백그라운드화). 끝나면 목록도 새로 읽는다.
+  let trainingTimer = null;
+  const fmtSec = (sec) => (sec == null ? "-" : sec < 90 ? `${Math.round(sec)}초` : `${Math.floor(sec / 60)}분 ${Math.round(sec % 60)}초`);
   const statusOf = (m) => (m.status === "ready" && !m.file_ok ? "파일 없음" : STATUS_TEXT[m.status] || m.status);
   const state = { devices: [], models: [], modelId: null, detail: null };
   const deviceName = (mac) => {
@@ -80,6 +83,7 @@
 
   async function loadDetail() {
     result("");
+    clearTimeout(trainingTimer);
     if (!state.modelId) {
       state.detail = null;
       $("mmEmpty").hidden = false;
@@ -87,8 +91,18 @@
       return;
     }
     let m;
+    const wasTraining = state.detail && state.detail.id === state.modelId && state.detail.status === "training";
     try {
       m = await getJson(`/api/model/models/${state.modelId}?mac=${encodeURIComponent($("mmSensor").value)}`);
+      if (m.status === "training") {
+        // 진행 정보(경과·예상 시간)는 학습 상태 API가 준다.
+        const p = await getJson(`/api/model/train/${state.modelId}`).catch(() => null);
+        m.job = p && p.job;
+      } else if (wasTraining) {
+        state.detail = m;
+        await loadModels(); // 학습이 끝났다: 목록의 상태 칸도 바꾼다
+        return;
+      }
     } catch (error) {
       $("mmEmpty").textContent = error.message;
       $("mmEmpty").hidden = false;
@@ -104,19 +118,34 @@
     $("mmRenameInput").value = m.name;
     const p = m.params || {};
     const infer = m.infer || {};
+    const job = m.status === "training" ? m.job : null;
     const rows = [
-      ["상태", `${esc(statusOf(m))}${m.error ? ` · <span class="verdict bad">${esc(m.error)}</span>` : ""}`],
+      ["상태", `${esc(statusOf(m))}${m.error ? ` · <span class="verdict ${m.status === "canceled" ? "" : "bad"}">${esc(m.error)}</span>` : ""}` +
+        (job ? ` · ${fmtSec(job.elapsed_s)} / 예상 약 ${fmtSec(job.estimate_s)} <button type="button" class="stop" id="mmTrainStop">학습 중지</button>` : "")],
       ["대상 센서", m.is_default ? "모든 센서(공용)" : `${esc(deviceName(m.mac))} (${esc(m.mac)})`],
-      ["모델 파일", m.file_ok ? `${esc(m.file_key)}.ckpt · _prototype.npy` : '<span class="verdict bad">없음</span>'],
+      ["모델 파일", m.file_ok ? `${esc(m.file_key)}.ckpt · _prototype.npy`
+        : m.status === "training" ? "학습이 끝나면 생깁니다"
+        : m.status === "ready" ? '<span class="verdict bad">없음</span>' : "없음(학습이 끝나지 않음)"],
     ];
     if (!m.is_default) {
       rows.push(["학습 설정", `${esc(p.model_type || "CNN")} · 학습률 ${esc(p.lr)} · Support ${esc(p.support)} · Query ${esc(p.query)} · 필터 ${esc(p.filters)} · 반복 ${esc(p.epochs)}`]);
       rows.push(["학습 데이터", `${m.sample_count}건${m.train_first_at ? ` · ${when(m.train_first_at)} ~ ${when(m.train_last_at)}` : ""}${m.train_found < m.sample_count ? ` (원본 ${m.sample_count - m.train_found}건 없음)` : ""}`]);
       rows.push(["학습 점수", `최소 ${fmt(m.score_min)} · 평균 ${fmt(m.score_mean)} · 최대 ${fmt(m.score_max)}`]);
     }
-    rows.push(["생성", `${when(m.created_at)}${m.trained_at ? ` · 학습 완료 ${when(m.trained_at)}` : ""}`]);
+    rows.push(["생성", `${when(m.created_at)}${m.trained_at ? ` · 학습 완료 ${when(m.trained_at)}` : ""}` +
+      (m.train_seconds ? ` · 학습 ${fmtSec(m.train_seconds)}${m.train_estimate ? `(예상 ${fmtSec(m.train_estimate)})` : ""}` : "")]);
     rows.push(["추론 수", `<span class="stat-chips"><span class="stat-chip">실시간 ${infer.auto || 0}</span><span class="stat-chip">테스트 ${infer.manual || 0}</span><span class="stat-chip ${infer.anomaly ? "bad" : ""}">이상 ${infer.anomaly || 0}</span></span>${m.is_default && $("mmSensor").value ? ' <span class="chart-note">(고른 센서 기준)</span>' : ""}`]);
     $("mmInfo").innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("");
+    if (job) {
+      $("mmTrainStop").onclick = async () => {
+        if (!confirm(`'${m.name}' 학습을 중지할까요?\n지금까지 학습한 내용은 버려지고 모델은 '취소됨'으로 남습니다.`)) return;
+        $("mmTrainStop").disabled = true;
+        const { response, data } = await postJson(`/api/model/train/${m.id}/cancel`, {});
+        if (!response.ok) result(data.detail || "학습 중지 실패", "bad");
+        await loadDetail();
+      };
+    }
+    if (m.status === "training") trainingTimer = setTimeout(() => { if (state.modelId === m.id) loadDetail(); }, 3000);
     renderLive(m);
     $("mmThreshold").value = m.threshold == null ? "" : Number(m.threshold).toFixed(4);
     $("mmThreshold").disabled = m.status !== "ready";
@@ -171,7 +200,8 @@
     const plot = scoreChart();
     if (!scores.length || !plot) {
       $("mmScoreNote").textContent = !scores.length
-        ? (m && m.is_default ? "공용 기본 모델은 학습 점수 기록이 없습니다." : "학습 점수 기록이 없습니다(점수 저장 기능 이전에 만든 모델).") : "";
+        ? (m && m.is_default ? "공용 기본 모델은 학습 점수 기록이 없습니다." : m && m.status !== "ready" ? "학습이 끝나지 않아 학습 점수가 없습니다."
+        : "학습 점수 기록이 없습니다(점수 저장 기능 이전에 만든 모델).") : "";
       if (plot) { plot.data.datasets = []; plot.update("none"); }
       return;
     }

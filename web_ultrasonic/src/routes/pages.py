@@ -30,9 +30,18 @@ def model_page():
     return FileResponse(FRONT / "model.html")
 
 
+# 통계 화면 공개 여부(2026-12-04 숨김). 이상 판단 기준이 정해질 때까지 화면에서 뺀다.
+# - False: 메뉴에서 '통계'를 주석 처리했고(index·model·settings·site.html), /dashboard로 들어오면 센서 현황(/)으로 보낸다.
+# - 매시간 집계(ultra_stats)와 /api/stats/*는 그대로 돈다. 다시 켤 때 데이터가 이미 쌓여 있게 하기 위해서다.
+# - 다시 보이려면 True로 바꾸고 네 HTML의 '통계 메뉴 숨김' 주석을 푼다.
+STATS_PAGE_ENABLED = False
+
+
 @router.get("/dashboard")
 def dashboard_page():
     """초음파 통계: 매시간 집계된 전체 합산 dB SPL, 최대 피크 dB & 피크 주파수, 3개 주파수 대역별 dB."""
+    if not STATS_PAGE_ENABLED:
+        return RedirectResponse("/", status_code=307)
     return FileResponse(FRONT / "dashboard.html")
 
 
