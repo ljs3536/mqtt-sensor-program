@@ -185,11 +185,13 @@ erDiagram
 | `sample_count` | `INTEGER` | `NOT NULL DEFAULT 0` | 학습 데이터 수(최대 500, 기본 모델은 0) |
 | `score_min`, `score_max`, `score_mean` | `REAL` | `NULL` | 학습 데이터 점수 최소·최대·평균 |
 | `threshold` | `REAL` | `NULL` | 이상 판정 임계치(`score >= threshold` → 이상). 기본 모델은 처음 `0.01`, 학습 모델은 처음 `score_max`. 바꾸면 다음 추론부터 |
-| `status` | `TEXT` | `NOT NULL DEFAULT 'training'` | `'training'` / `'ready'` / `'failed'`. 서버 시작 때 남아 있는 `'training'`은 `'failed'`(error '서버 재시작으로 학습이 중단됨')로 바꾼다 |
+| `status` | `TEXT` | `NOT NULL DEFAULT 'training'` | `'training'` / `'ready'` / `'failed'` / `'canceled'`(사용자가 학습 중지, 2026-12-04). 서버 시작 때 남아 있는 `'training'`은 `'failed'`(error '서버 재시작으로 학습이 중단됨')로 바꾼다 |
 | `error` | `TEXT` | `NOT NULL DEFAULT ''` | 학습 실패 이유(최대 500자) |
 | `created_at` | `TEXT` | `NOT NULL` | 생성 시작 시각 |
 | `trained_at` | `TEXT` | `NULL` | 학습 완료 시각 |
 | `train_scores` | `TEXT` | `NOT NULL DEFAULT ''` | 학습 때 AI 서버가 준 점수 목록(JSON 배열, 최대 2,000개, 소수 6자리). 설정 > 진단모델의 분포 그래프용. 기본 모델·이 열이 생기기 전 모델은 빈 값 |
+| `train_seconds` | `REAL` | | 학습에 실제로 걸린 시간(초). 예상 시간 보정에 쓴다(2026-12-04) |
+| `train_estimate` | `REAL` | | 학습을 시작할 때 계산한 예상 시간(초, 보정 포함) |
 
 **공용 기본 모델(`default`)**
 
@@ -320,26 +322,31 @@ erDiagram
 | `mac` | `TEXT` | `NOT NULL` | 센서 MAC |
 | `hour` | `TEXT` | `NOT NULL` | 1시간 키(`YYYY-MM-DDTHH:00:00`) |
 | `packet_count` | `INTEGER` | `NOT NULL` | 그 시간의 패킷 수(가중 평균의 가중치) |
-| `overall_db`, `overall_db_max` | `REAL` | `NOT NULL` | ① 전체 대역(25.0~88.8 kHz) 합산 dB 평균·최대. 합산 = 10·log10(Σ 10^(dB/10)) |
-| `peak_db`, `peak_db_max` | `REAL` | `NOT NULL` | ② 패킷별 최대 피크 dB의 평균, 그 시간의 절대 최대 |
-| `peak_khz` | `REAL` | `NOT NULL` | ② `peak_db_max`가 나온 주파수(kHz) |
-| `band_low_db` | `REAL` | `NULL` | ③ 25~35 kHz 합산 dB 평균(저초음파·마찰/베어링) |
-| `band_mid_db` | `REAL` | `NULL` | ③ 35~50 kHz 합산 dB 평균(핵심 누출) |
-| `band_high_db` | `REAL` | `NULL` | ③ 50~88.8 kHz 합산 dB 평균(고초음파) |
+| `peak_db`, `peak_db_max` | `REAL` | `NOT NULL` | **주 지표.** 패킷별 최대 피크 dB의 Leq(에너지 평균), 그 시간의 절대 최대 |
+| `peak_khz` | `REAL` | `NOT NULL` | `peak_db_max`가 나온 주파수(kHz) |
+| `peak_hist` | `TEXT` | `NOT NULL DEFAULT ''` | 피크 dB 0.5 dB 칸 히스토그램 JSON(`{"칸 번호": 개수}`, 값 = 칸 번호 × 0.5). L10·L90 계산용. 2026-12-04 추가 |
+| `floor_db` | `REAL` | `NULL` | **주 지표.** 바닥 잡음 dB의 Leq. 패킷마다 보정 전 값(20·log10 M + 기준 상수)의 중앙값. 2026-12-04 추가 |
+| `prominence_db` | `REAL` | `NULL` | 피크 돌출 dB(피크 bin 보정 전 값 − 바닥 잡음)의 산술 평균. 2026-12-04 추가 |
+| `overall_db`, `overall_db_max` | `REAL` | `NOT NULL` | 참고. 전체 대역(25.0~88.8 kHz) 합산 dB의 Leq·최대. 합산 = 10·log10(Σ 10^(dB/10)) |
+| `band_low_db` | `REAL` | `NULL` | 참고. 25~35 kHz 합산 dB의 Leq |
+| `band_mid_db` | `REAL` | `NULL` | 참고. 35~50 kHz 합산 dB의 Leq |
+| `band_high_db` | `REAL` | `NULL` | 참고. 50~88.8 kHz 합산 dB의 Leq |
 | `first_at`, `last_at` | `TEXT` | `NOT NULL` | 그 시간의 첫·마지막 패킷 수신 시각 |
 | `first_id`, `through_id` | `INTEGER` | `NOT NULL` | 그 시간의 `packet.id` 최소·최대 |
 | `computed_at` | `TEXT` | `NOT NULL` | 마지막 집계 시각 |
 
 - **PK:** `(mac, hour)`
 - **인덱스:** `idx_ultra_stat_hour (hour)`, `idx_ultra_stat_mac_hour (mac, hour)`
-- **같은 시간에 새 패킷이 오면:** 기존 행과 패킷 수로 가중 평균하고, 최대값은 큰 쪽을 쓴다.
+- **같은 시간에 새 패킷이 오면:** dB 지표는 패킷 수 가중 Leq로, `prominence_db`는 산술 평균으로 합치고, 최대값은 큰 쪽, 히스토그램은 칸끼리 더한다.
+- **ΔdB는 저장하지 않는다.** 조회 때 `app_setting 'ultra_stat_baseline'`(`{"days": 7, "starts": {MAC: 시작 시각}}`)의 기준 기간 행을 묶어 뺀다.
+- 계산 방법과 개편 이유: [초음파-FFT-dBSPL-변환.md](초음파-FFT-dBSPL-변환.md) 6장
 
 ### 3.13 `ultra_stat_cursor` · `ultra_stat_meta` — 통계 읽기 위치와 메타
 
 | 테이블 | 열 | 설명 |
 | --- | --- | --- |
 | `ultra_stat_cursor` | `mac`(PK), `through_id`, `updated_at` | MAC별 집계를 마친 마지막 `packet.id`. 증분 집계 때 중복을 막는다 |
-| `ultra_stat_meta` | `key`(PK), `value`, `updated_at` | `updated_at` = 마지막 집계 시각, `config_hash` = 집계에 쓴 `ultrasonic_db` 해시(달라지면 전체 재집계) |
+| `ultra_stat_meta` | `key`(PK), `value`, `updated_at` | `updated_at` = 마지막 집계 시각, `config_hash` = 집계에 쓴 `ultrasonic_db` 설정과 계산 방식 버전(`STAT_VERSION`)의 해시(달라지면 전체 재집계) |
 
 **집계 시점**
 - **매시:** 정각 뒤 1분 안에 새 패킷만 증분 집계한다(`ultra-hourly-stats` 스레드).
@@ -400,7 +407,7 @@ erDiagram
      | `device` | `location`, `visible`, `kind_view`, `active_model_id` |
      | `packet` | `source` |
      | `ai_infer` | `source`(기존 행은 `'auto'`) |
-     | `ai_model` | `train_scores` |
+     | `ai_model` | `train_scores`, `train_seconds`, `train_estimate` |
 
    - `packet.decoded_samples` 열이 있는 예전 DB인지 기억해 두고, 저장할 때 빈 문자열을 넣는다.
    - 열을 더한 뒤 `idx_packet_mac_type_time`, `idx_ai_infer_packet_source`를 만든다.
