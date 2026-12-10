@@ -13,6 +13,16 @@ from pathlib import Path
 
 app = FastAPI()
 
+# AI 서버 자신의 출력도 UTF-8로 고정한다. create_worker의 UTF-8 설정은 워커 출력과 파이프 읽기에만
+# 적용되고, 아래 '[Worker Ignore]' print는 서버를 켠 환경의 인코딩을 적용
+# 출력이 콘솔이 아니면(파일로 돌리기·작업 스케줄러·서비스) Windows에서 cp949라, 워커가 보낸 이모지를 찍다가 UnicodeEncodeError가 나서 학습 요청이 실패
+# 워커가 계속 내보낸 결과가 같은 워커의 다음 요청 응답으로 밀릴 수 있었다. errors="replace"로 못 찍는 글자는 ?로 바꾼다.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass  # reconfigure가 없는 스트림(일부 서비스 실행 환경)은 그대로 둔다
+
 PYTHON_EXE = sys.executable
 INFER_WORKERS = 4
 TRAIN_WORKERS = 4
