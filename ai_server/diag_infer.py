@@ -16,6 +16,7 @@ from .diag_spectrum import fft_magnitude, normalize_window
 from .model_vibe_autoencoder import AutoEncoder
 from .model_vibe_cnn import Classifier
 from .update_vibe_SSAD_OW_ProtoNet import parse_signal_text
+from .model_io import load_checkpoint, load_prototype
 
 
 def parse_args():
@@ -276,7 +277,7 @@ def signal_items(payload):
 
 
 def checkpoint_bundle(model_path):
-    loaded = torch.load(model_path, map_location="cpu")
+    loaded = load_checkpoint(model_path)
     if isinstance(loaded, dict) and "state_dict" in loaded:
         return loaded
     return {"state_dict": loaded}
@@ -306,7 +307,7 @@ def load_cnn(payload):
     model = Classifier(n_filters=n_filters)
     model.load_state_dict(normalize_state_dict(state_dict), strict=False)
     model.eval()
-    prototype = torch.from_numpy(np.load(proto_path).astype(np.float32)).float()
+    prototype = torch.from_numpy(load_prototype(proto_path, bundle).astype(np.float32)).float()
     return model, prototype, saved_window(bundle)
 
 
@@ -353,7 +354,7 @@ def score_ae(payload, signal):
 def load_hoko(payload):
     from .model_vibe_hoko import VERSION, HokoAnomaly
 
-    bundle = torch.load(payload["modelPath"], map_location="cpu")
+    bundle = load_checkpoint(payload["modelPath"])
     if not isinstance(bundle, dict) or bundle.get("hokoVersion") != VERSION:
         raise ValueError("예전 방식으로 학습된 HOKO 모델입니다. HOKO 모델을 다시 학습해 주세요.")
     model = HokoAnomaly()

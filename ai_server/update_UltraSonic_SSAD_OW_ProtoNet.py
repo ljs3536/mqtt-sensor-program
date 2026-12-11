@@ -30,6 +30,12 @@ except ImportError:
     from model_ultrasonic_cnn import Classifier
     import taug
 
+# 모델 파일은 임시 파일에 쓴 뒤 바꿔치기한다(추론 워커가 쓰다 만 파일을 읽지 않도록).
+try:
+    from .model_io import save_model_pair
+except ImportError:
+    from model_io import save_model_pair
+
 def augment_list():
     return [
         (taug.flip, 0., 1.0), (taug.jitter, 0., 0.24), (taug.scailing, 0., 0.8),
@@ -130,6 +136,10 @@ def main():
 
         try:
             payload = json.loads(line)
+            # 워커는 계속 떠 있으므로 시드를 요청마다 다시 고정한다(같은 데이터면 같은 모델·기준값).
+            random.seed(42)
+            np.random.seed(42)
+            torch.manual_seed(42)
             location = payload['location']
             sensor_data_list = payload['sensorData']
             save_url = payload.get('saveUrl', r"C:/LDMS/python_env/data")
@@ -139,6 +149,10 @@ def main():
             proto_path = os.path.join(save_url, f'{location}_prototype.npy')
 
             raw_signals = np.asarray([parse_signal_text(x) for x in sensor_data_list], dtype=np.float32)
+            # NaN/Inf 가 하나라도 섞이면 모델 값이 NaN 이 되므로 학습 전에 거부한다(ai_server_ultrasonic 과 같음).
+            # parse_signal_text 는 diag_infer·diag_train 도 같이 쓰므로 거기는 건드리지 않고 여기서만 검사한다.
+            if raw_signals.size == 0 or not np.isfinite(raw_signals).all():
+                raise ValueError('학습 데이터에 비어 있거나 유효하지 않은 값(NaN/Inf)이 있습니다')
             if len(raw_signals) < MIN_SAMPLES:
                 raise ValueError(f'기준값을 정하려면 정상 데이터가 최소 {MIN_SAMPLES}건 필요합니다. (현재 {len(raw_signals)}건)')
 
@@ -173,8 +187,9 @@ def main():
             threshold = calc_threshold(val_scores)
 
             # 검증에 쓴 모델을 그대로 저장한다(다시 학습하면 점수 크기가 달라져 기준값과 맞지 않음).
-            torch.save({'state_dict': model.state_dict(), 'n_filters': 20, 'location': location}, ckpt_path)
-            np.save(proto_path, prototype.numpy())
+            # 임시 파일에 쓴 뒤 바꿔치기(추론 워커가 쓰다 만 파일을 읽지 않도록). prototype 은 ckpt 안에도 같이 저장된다.
+            save_model_pair({'state_dict': model.state_dict(), 'n_filters': 20, 'location': location}, ckpt_path,
+                            prototype.numpy(), proto_path)
 
             # 3. 결과 리턴. scores·min·max·mean은 검증 점수 기준이고, 판정 기준값은 threshold로 준다(max 대신 threshold 사용).
             scores = [float(v) for v in val_scores]

@@ -10,13 +10,26 @@ warnings.filterwarnings("ignore")
 import numpy as np
 import torch
 
-torch.set_num_threads(1)
+# 진단모델 학습 스레드 수.
+# 예전에는 1로 고정되어 16코어 PC에서도 코어 1개만 써서 CNN 50 epoch에 약 4분 20초가 걸렸다
+# (8스레드 약 1분 30초, 2026-12-01 측정: CNN epoch당 1스레드 5.3초 → 8스레드 1.75초, 8개 이상은 효과 작음).
+# 진단 학습 워커는 1개(fast_server DIAG_WORKERS)이고 실시간 추론 워커가 따로 돌므로
+# 기본값은 CPU 코어 수의 절반(최대 8). DIAG_TORCH_THREADS 환경변수로 바꿀 수 있다.
+def _train_threads():
+    env = os.environ.get("DIAG_TORCH_THREADS", "").strip()
+    if env.isdigit() and int(env) > 0:
+        return int(env)
+    return max(1, min(8, (os.cpu_count() or 2) // 2))
+
+
+torch.set_num_threads(_train_threads())
 
 import lightning.pytorch as pl
 
 from .diag_spectrum import fft_magnitudes, normalize_window
 from .model_vibe_autoencoder import AutoEncoder
 from .update_vibe_SSAD_OW_ProtoNet import BaseTrainer, parse_signal_text
+from .model_io import save_checkpoint, save_model_pair
 
 
 def parse_args():
@@ -117,7 +130,7 @@ def train_ae(signals, payload, ckpt_path):
         recon = match_length(recon, x.shape[-1])
         mse_scores = torch.mean((recon - x) ** 2, dim=1).numpy()
     threshold, mean_dist, std_dist = threshold_from_scores(mse_scores.tolist())
-    torch.save(
+    save_checkpoint(
         {
             "state_dict": model.model.state_dict(),
             "n_filters": n_filters,
@@ -166,7 +179,7 @@ def train_cnn(signals, payload, ckpt_path, proto_path):
             prototype = prototype.unsqueeze(0)
         dist = torch.norm(emb.cpu() - prototype, dim=1).numpy()
     threshold, mean_dist, std_dist = threshold_from_scores(dist.tolist())
-    torch.save(
+    save_model_pair(
         {
             "state_dict": model.state_dict(),
             "n_filters": n_filters,
@@ -176,8 +189,9 @@ def train_cnn(signals, payload, ckpt_path, proto_path):
             "fftWindow": normalize_window(payload.get("fftWindow")),
         },
         ckpt_path,
+        prototype.numpy(),
+        proto_path,
     )
-    np.save(proto_path, prototype.numpy())
     return threshold, mean_dist, std_dist, proto_path
 
 
@@ -230,8 +244,8 @@ def train_hoko(signals, payload, ckpt_path, proto_path):
         raise ValueError("HOKO 검증 점수에 NaN/Inf 가 있습니다. 학습 데이터를 확인해 주세요.")
     threshold = float(max(np.percentile(val_scores, 99.9) * 1.3, np.max(val_scores) * 1.3,
                           np.mean(val_scores) + 6.0 * np.std(val_scores)))
-    torch.save({"state_dict": model.state_dict(), "modelType": "HOKO", "hokoVersion": VERSION}, ckpt_path)
-    np.save(proto_path, model.base_mean.detach().cpu().numpy())
+    save_model_pair({"state_dict": model.state_dict(), "modelType": "HOKO", "hokoVersion": VERSION}, ckpt_path,
+                    model.base_mean.detach().cpu().numpy(), proto_path)
     return threshold, float(np.mean(val_scores)), float(np.std(val_scores)), proto_path
 
 

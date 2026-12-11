@@ -30,6 +30,11 @@ except ImportError:
     from model_vibe_cnn import Classifier
     import taug
 
+try:
+    from .model_io import save_model_pair
+except ImportError:
+    from model_io import save_model_pair
+
 def augment_list():
     return [
         (taug.flip, 0., 1.0), (taug.jitter, 0., 0.24), (taug.scailing, 0., 0.8),
@@ -49,6 +54,39 @@ class RandAugment:
             val = (float(self.m) / 10) * float(maxval - minval) + minval
             img = op(img, val)
         return img
+
+# 2026-12-11 기준값(임계치) 산출 변경 (초음파 update_UltraSonic 과 같은 방식)
+# 예전에는 학습에 쓴 데이터를 다시 넣은 점수로 기준값을 정했다. 모델이 이미 본 데이터라 점수가 작게 나와
+# 기준값이 낮게 잡히고, 처음 보는 정상 데이터도 이상으로 판정했다.
+# 그래서 반복 복사(np.tile) 전에 원본에서 검증용을 먼저 떼어 두고(학습에 쓰지 않음), 그 검증 점수로 기준값을 정한다.
+# 최소 5건(학습 3 + 검증 2). LDMS 는 3건이지만, 학습용이 2건이면 반복 복사 학습에서 NaN 이 나는 경우가 있어
+# (ai_server_ultrasonic 시험, 같은 ProtoNet 구조) 초음파와 같이 5건으로 맞춘다.
+MIN_SAMPLES = 5
+MIN_VAL = 4
+MAX_VAL = 50
+SPLIT_SEED = 42
+
+
+def split_train_val(signals):
+    """원본을 검증 max(4, 20%)건(최대 50건)과 학습 나머지로 나눈다. 데이터가 적으면 학습용이 절반 이상 남도록
+    검증 건수를 줄인다(검증 최소 1건, 학습 최소 2건). 같은 데이터면 항상 같게 나뉘도록 시드를 고정한다.
+    예: 3건 → 학습 2/검증 1, 10건 → 6/4, 100건 → 80/20."""
+    n = len(signals)
+    n_val = max(1, min(MAX_VAL, max(MIN_VAL, int(round(n * 0.2))), n // 2, n - 2))
+    order = np.random.RandomState(SPLIT_SEED).permutation(n)
+    return signals[order[n_val:]], signals[order[:n_val]]
+
+
+def calc_threshold(val_scores):
+    """검증 점수로 기준값: max(99.9% 지점 × 1.3, 최댓값 × 1.3, 평균 + 6 × 표준편차, 0.05).
+    계수는 예전 진동 기준값과 같고, 넣는 점수만 학습 점수 → 검증 점수로 바뀌었다.
+    0.05 하한은 예전 진동 기준값에 있던 것을 그대로 둔다(센서 잡음 수준의 작은 점수 차이를 이상으로 보지 않게)."""
+    arr = np.asarray(val_scores, dtype=np.float64)
+    return float(max(np.percentile(arr, 99.9) * 1.3,
+                     np.max(arr) * 1.3,
+                     np.mean(arr) + 6.0 * np.std(arr),
+                     0.05))
+
 
 def parse_signal_text(text: str) -> np.ndarray:
     parts = [p.strip() for p in text.split('|') if p.strip() != '']
@@ -101,6 +139,10 @@ def main():
 
         try:
             payload = json.loads(line)
+            # 워커는 계속 떠 있으므로 시드를 요청마다 다시 고정한다(같은 데이터면 같은 모델·기준값).
+            random.seed(42)
+            np.random.seed(42)
+            torch.manual_seed(42)
             location = payload['location']
             axis = payload.get('axis', 'PIEZO')
             sensor_data_list = payload['sensorData']
@@ -111,82 +153,66 @@ def main():
             ckpt_path = os.path.join(save_url, f'{model_prefix}.ckpt')
             proto_path = os.path.join(save_url, f'{model_prefix}_prototype.npy')
 
-            normal_signals = np.asarray([parse_signal_text(x) for x in sensor_data_list], dtype=np.float32)
+            raw_signals = np.asarray([parse_signal_text(x) for x in sensor_data_list], dtype=np.float32)
+            # NaN/Inf 가 하나라도 섞이면 모델 값이 NaN 이 되므로 학습 전에 거부한다(ai_server_ultrasonic 과 같음).
+            # parse_signal_text 는 diag_infer·diag_train 도 같이 쓰므로 거기는 건드리지 않고 여기서만 검사한다.
+            if raw_signals.size == 0 or not np.isfinite(raw_signals).all():
+                raise ValueError('학습 데이터에 비어 있거나 유효하지 않은 값(NaN/Inf)이 있습니다')
+            if len(raw_signals) < MIN_SAMPLES:
+                raise ValueError(f"기준값을 정하려면 정상 데이터가 최소 {MIN_SAMPLES}건 필요합니다. (현재 {len(raw_signals)}건)")
+
+            # 반복 복사 전에 원본에서 검증용을 먼저 떼어 둔다(복사 후 나누면 같은 데이터가 학습·검증 양쪽에 들어감).
+            train_signals, val_signals = split_train_val(raw_signals)
+
             n_support = 5
             n_query = 8
             required_samples = n_support + n_query
-            if len(normal_signals) < required_samples:
-                repeat_count = (required_samples // len(normal_signals)) + 1
-                normal_signals = np.tile(normal_signals, (repeat_count, 1))
+            fit_signals = train_signals
+            if len(fit_signals) < required_samples:
+                repeat_count = (required_samples // len(fit_signals)) + 1
+                fit_signals = np.tile(fit_signals, (repeat_count, 1))
 
-            # 1. 모델 학습 진행
-            model = BaseTrainer(n_filters=20, n_support=n_support, n_query=n_query, n=7, m=6, lr=5.0e-05, normal_signals=normal_signals)
+            # 1. 모델 학습 (학습용 데이터만 사용)
+            model = BaseTrainer(n_filters=20, n_support=n_support, n_query=n_query, n=7, m=6, lr=5.0e-05, normal_signals=fit_signals)
             trainer = pl.Trainer(logger=False, max_epochs=50, accelerator='cpu', devices=1, deterministic=True, enable_checkpointing=False, enable_progress_bar=False, enable_model_summary=False)
             trainer.fit(model)
 
-            # 2. 모델 평가 및 Score 추출
+            # 2. 학습용 원본으로 prototype, 검증용으로 점수 계산
             model.eval()
             with torch.no_grad():
-                x = torch.from_numpy(normal_signals).float()
-                emb = model.model(x)
-                prototype = emb.mean(0).detach().cpu()
+                train_emb = model.model(torch.from_numpy(train_signals).float())
+                prototype = train_emb.mean(0).detach().cpu()
                 if prototype.ndim == 1:
                     prototype = prototype.unsqueeze(0)
-                
-                dist = torch.norm(emb.cpu() - prototype, dim=1).numpy()
-                scores = dist.tolist()
+                val_emb = model.model(torch.from_numpy(val_signals).float())
+                val_scores = torch.norm(val_emb.cpu() - prototype, dim=1).numpy().astype(np.float64)
 
-            valid_scores = [float(s) for s in scores if not (math.isnan(s) or math.isinf(s))]
-            if not valid_scores:
-                valid_scores = [0.0]
+            if not np.isfinite(val_scores).all() or not np.isfinite(prototype.numpy()).all():
+                raise ValueError("검증 점수나 prototype에 유효하지 않은 값(NaN/Inf)이 있어 모델을 저장하지 않습니다")
+            threshold = calc_threshold(val_scores)
 
-            # valid_scores로 기준점(통계)을 계산
-            mean_dist = float(np.mean(valid_scores))
-            std_dist = float(np.std(valid_scores))
-            max_dist = float(np.max(valid_scores))
-            
-            # 다중 모드(Multi-Mode)를 고려한 백분위수(Percentile) 기반 기준점
-            # 정규분포(평균+Sigma)의 한계를 극복하기 위해 정상 데이터의 상위 99.9% 지점을 추출
-            p999_dist = float(np.percentile(valid_scores, 99.9))
-            
-            # 현장에서는 학습 기간에 수집되지 않은 미세한 변동이 늘 발생하므로, 
-            # 99.9% 지점에 안전 마진(Safety Margin) 30%를 부여하여 기본 임계치 설정
-            calc_threshold = p999_dist * 1.3
-            
-            # 오탐 방지를 위한 3중 방어막 (Max, Sigma, Min-cap)
-            # p999 기반 임계치가 튀는 데이터(max_dist)를 다 덮지 못하면, 최대값의 1.3배로 넓혀줌
-            if calc_threshold < max_dist * 1.3:
-                calc_threshold = max_dist * 1.3
-                
-            # 만약 데이터의 변동성이 너무 커서 6-Sigma 값이 더 넉넉하다면, 더 넓은 쪽(안전한 쪽)을 채택
-            sigma_threshold = mean_dist + (6.0 * std_dist)
-            if calc_threshold < sigma_threshold:
-                calc_threshold = sigma_threshold
+            # 검증에 쓴 모델을 그대로 저장한다(다시 학습하면 점수 크기가 달라져 기준값과 맞지 않음).
+            # 임시 파일에 쓴 뒤 바꿔치기(추론 워커가 쓰다 만 파일을 읽지 않도록)
+            save_model_pair({'state_dict': model.state_dict(), 'n_filters': 20, 'location': location, 'axis': axis}, ckpt_path,
+                            prototype.numpy(), proto_path)
 
-            # 센서 자체의 화이트 노이즈나 기구적 미세 떨림을 무시하기 위한 절대 하한선 (0.05 보장)
-            if calc_threshold < 0.05: 
-                calc_threshold = 0.05
-
-            torch.save({'state_dict': model.state_dict(), 'n_filters': 20, 'location': location, 'axis': axis}, ckpt_path)
-            np.save(proto_path, prototype.numpy())
-
-            _min = float(np.min(valid_scores))
-            _max = float(np.max(valid_scores))
-            _mean = float(np.mean(valid_scores))
-
+            # 3. 결과 리턴. scores·min·max·mean·meanDist·stdDist 는 검증 점수 기준이고, 판정 기준값은 threshold 다.
+            scores = [float(v) for v in val_scores]
             result = {
                 'ok': True,
                 'location': location,
                 'axis': axis,
-                'threshold': calc_threshold,
-                'meanDist': mean_dist,
-                'stdDist': std_dist,
-                'scores': valid_scores,
-                'min': _min,
-                'max': _max,
-                'mean': _mean
+                'threshold': threshold,
+                'meanDist': float(np.mean(val_scores)),
+                'stdDist': float(np.std(val_scores)),
+                'scores': scores,
+                'min': float(np.min(val_scores)),
+                'max': float(np.max(val_scores)),
+                'mean': float(np.mean(val_scores)),
+                'trainCount': int(len(train_signals)),
+                'valCount': int(len(val_signals)),
             }
-            
+
             print(json.dumps(result, ensure_ascii=False))
             sys.stdout.flush()
 

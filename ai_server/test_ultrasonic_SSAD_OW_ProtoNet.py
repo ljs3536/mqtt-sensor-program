@@ -11,6 +11,11 @@ try:
 except ImportError:
     from model_ultrasonic_cnn import Classifier
 
+try:
+    from .model_io import resolve_model_pair, load_checkpoint, load_prototype
+except ImportError:
+    from model_io import resolve_model_pair, load_checkpoint, load_prototype
+
 
 def parse_signal_text(text: str) -> np.ndarray:
     parts = [p.strip() for p in str(text).split('|') if p.strip() != '']
@@ -57,24 +62,13 @@ def main():
             proto_path = os.path.join(url, f'{location}_prototype.npy')
             default_proto_path = os.path.join(url, 'default_prototype.npy')
 
-            if os.path.exists(ckpt_path):
-                target_ckpt = ckpt_path
-            elif os.path.exists(default_ckpt_path):
-                target_ckpt = default_ckpt_path
-            else:
-                raise FileNotFoundError(f'Checkpoint not found: {ckpt_path}')
-
-            if os.path.exists(proto_path):
-                target_npy = proto_path
-            elif os.path.exists(default_proto_path):
-                target_npy = default_proto_path
-            else:
-                raise FileNotFoundError(f'Model not found: {proto_path}')
+            # 센서별 ckpt·prototype 이 둘 다 있을 때만 센서별 모델, 아니면 기본 모델 짝을 쓴다
+            target_ckpt, target_npy = resolve_model_pair(ckpt_path, proto_path, default_ckpt_path, default_proto_path)
             
             # ----------------------------
             # 모델 로드 (캐싱 제거됨)
             # ----------------------------
-            bundle = torch.load(target_ckpt, map_location='cpu')
+            bundle = load_checkpoint(target_ckpt)
 
             state_dict = bundle['state_dict'] if isinstance(bundle, dict) and 'state_dict' in bundle else bundle
             n_filters = int(bundle.get('n_filters', 20)) if isinstance(bundle, dict) else 20
@@ -91,7 +85,7 @@ def main():
             # ----------------------------
             # prototype 로드
             # ----------------------------
-            prototype = np.load(target_npy).astype(np.float32)
+            prototype = load_prototype(target_npy, bundle).astype(np.float32)
             proto = torch.from_numpy(prototype).float()
 
             if proto.ndim == 2:
