@@ -1,6 +1,6 @@
 /*
  * 초음파 진단모델 화면(/model). 2026-12-02 탭 2개(데이터 확인 · 추론 테스트). 화면 설명은 model.html 맨 위 주석.
- * 모델 관리(이름·실시간 적용·임계치·삭제)는 설정 > 진단모델(/settings#models, static/model-manage.js)로 옮겼다.
+ * 모델 관리(이름·실시간 적용·임계치·삭제)는 설정 > 진단모델(/settings#models, static/model-manage.js)에 있다.
  *
  * 구성
  * - PacketList(prefix): 두 탭이 같이 쓰는 '조회 폼 + 수신 목록' 부품. 센서·기간·실시간 추론·판정·점수로 조회하고,
@@ -72,13 +72,9 @@ function renderPages(box, page, pages, go) {
 
 /* ---------------- 탭 ---------------- */
 const TABS = ["data", "infer"];
-const ALIAS = { train: "data" }; // 예전 주소
 const tabCharts = {};
 function setTab(name) {
-  // 모델 관리는 설정으로 옮겼다. 예전 주소(#models, #manage)는 설정 > 진단모델로 보낸다.
-  if (name === "models" || name === "manage") { location.replace("/settings#models"); return; }
-  const key = ALIAS[name] || name;
-  const next = TABS.includes(key) ? key : "data";
+  const next = TABS.includes(name) ? name : "data";
   app.tab = next;
   document.querySelectorAll("#modelTabs button[data-tab]").forEach((b) => {
     b.classList.toggle("active", b.dataset.tab === next);
@@ -621,10 +617,8 @@ function finishTrain(m, message) {
     setLine($("trainResult"), "");
     $("trainDone").hidden = false;
     $("trainDone").innerHTML = `<b>'${esc(m.name)}'</b> 생성 완료 (${fmtSec(m.train_seconds)}${m.train_estimate ? `, 예상 ${fmtSec(m.train_estimate)}` : ""})<br>` +
-      // 2026-12-10: 새 AI 서버는 검증 점수(학습에 안 쓴 데이터)로 임계치를 정한다. params.val_count가 있으면 그 방식.
-      (m.params && m.params.val_count != null
-        ? `학습 ${m.params.train_count}건 · 검증 ${m.params.val_count}건 · 검증 점수 최소 ${fmt(m.score_min)} · 평균 ${fmt(m.score_mean)} · 최대 ${fmt(m.score_max)}<br>임계치 ${fmt(m.threshold)} (검증 점수 기준: 최댓값×1.3, 평균+6σ 중 큰 값)`
-        : `학습 ${m.sample_count}건 · 점수 최소 ${fmt(m.score_min)} · 평균 ${fmt(m.score_mean)} · 최대 ${fmt(m.score_max)}<br>임계치 ${fmt(m.threshold)} (학습 점수 최댓값)`);
+      // AI 서버는 학습에 안 쓴 검증 데이터의 점수로 임계치를 정한다.
+      `학습 ${(m.params || {}).train_count}건 · 검증 ${(m.params || {}).val_count}건 · 검증 점수 최소 ${fmt(m.score_min)} · 평균 ${fmt(m.score_mean)} · 최대 ${fmt(m.score_max)}<br>임계치 ${fmt(m.threshold)} (검증 점수 기준: 최댓값×1.3, 평균+6σ, 99.9% 지점×1.3 중 큰 값)`;
     $("trainFoot").hidden = true;
     $("trainAfter").hidden = false;
     $("modelName").value = "";

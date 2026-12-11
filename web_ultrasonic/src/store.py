@@ -43,7 +43,7 @@ class Store(SiteMixin):
         self._migrate()
 
     def _migrate(self):
-        """테이블과 인덱스가 없으면 만든다. 이미 있으면 그대로 둔다(예전 web_db DB와 같은 모양)."""
+        """테이블과 인덱스가 없으면 만든다. 이미 있으면 그대로 둔다. 표 설명은 docs/web_ultrasonic-DB명세서.md."""
         self._conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS device (
@@ -51,7 +51,6 @@ class Store(SiteMixin):
                 display_name TEXT NOT NULL DEFAULT '',
                 location TEXT NOT NULL DEFAULT '',
                 visible INTEGER NOT NULL DEFAULT 1,
-                kind_view TEXT NOT NULL DEFAULT '',
                 active_model_id INTEGER,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
@@ -126,7 +125,8 @@ class Store(SiteMixin):
                 state TEXT NOT NULL,
                 link TEXT NOT NULL DEFAULT '',
                 alarm TEXT NOT NULL DEFAULT '',
-                changed_at TEXT NOT NULL
+                changed_at TEXT NOT NULL,
+                acked_at TEXT NOT NULL DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS idx_state_history_time ON site_state_history(changed_at);
             CREATE INDEX IF NOT EXISTS idx_state_history_mac ON site_state_history(mac, changed_at);
@@ -145,7 +145,10 @@ class Store(SiteMixin):
                 status TEXT NOT NULL DEFAULT 'training',
                 error TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
-                trained_at TEXT
+                trained_at TEXT,
+                train_scores TEXT NOT NULL DEFAULT '',
+                train_seconds REAL,
+                train_estimate REAL
             );
             CREATE TABLE IF NOT EXISTS ai_model_packet (
                 model_id INTEGER NOT NULL REFERENCES ai_model(id) ON DELETE CASCADE,
@@ -200,18 +203,30 @@ class Store(SiteMixin):
             );
             """
         )
-        # 예전 DB에 없을 수 있는 열(web_db 때 추가된 것 + 실시간 자동 추론 active_model_id). 없으면 기본값으로 만든다.
+        self._upgrade_existing()
+        # 아래 인덱스는 기존 DB에 열(ai_infer.source)을 더한 뒤에 만든다.
+        # 진단모델 수신 목록이 MAC·종류·시각으로 찾는 길.
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_packet_mac_type_time ON packet(mac, sensor_type, received_at)")
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_infer_packet_source ON ai_infer(packet_id, source, id)")
+        self._conn.commit()
+
+    def _upgrade_existing(self):
+        """기존 DB(예전 web_db DB나 예전 버전 서버가 만든 sensor.sqlite)를 그대로 열어도 되게 빠진 열을 더한다.
+
+        새 DB는 위 CREATE로 모든 열이 이미 있어서 여기서 하는 일이 없다. 기존 DB를 새 코드에 덮어씌워
+        그대로 쓸 때를 대비해 지우지 않고 둔다. 빈 열을 기본값으로 더할 뿐 값은 바꾸지 않는다(빈 MAC 줄 지우기만 예외).
+        """
         for table, name, kind in (
             ("floor_plan", "sort_order", "INTEGER NOT NULL DEFAULT 0"),
             ("site_state_history", "acked_at", "TEXT NOT NULL DEFAULT ''"),
             ("device", "location", "TEXT NOT NULL DEFAULT ''"),
             ("device", "visible", "INTEGER NOT NULL DEFAULT 1"),
-            ("device", "kind_view", "TEXT NOT NULL DEFAULT ''"),
             ("device", "active_model_id", "INTEGER"),
-            ("packet", "source", "TEXT NOT NULL DEFAULT ''"),
             ("ai_infer", "source", "TEXT NOT NULL DEFAULT 'auto'"),
             ("ai_model", "train_scores", "TEXT NOT NULL DEFAULT ''"),
-            # 2026-12-04 통계 개편: 바닥 잡음 dB, 피크 돌출 dB, 피크 dB 히스토그램(L10·L90). 값은 전체 재집계 때 채운다.
+            ("ai_model", "train_seconds", "REAL"),
+            ("ai_model", "train_estimate", "REAL"),
+            # 통계: 바닥 잡음 dB, 피크 돌출 dB, 피크 dB 히스토그램(L10·L90). 값은 전체 재집계 때 채운다.
             ("ultra_stat", "floor_db", "REAL"),
             ("ultra_stat", "prominence_db", "REAL"),
             ("ultra_stat", "peak_hist", "TEXT NOT NULL DEFAULT ''"),
@@ -219,16 +234,13 @@ class Store(SiteMixin):
             columns = {row["name"] for row in self._conn.execute(f"PRAGMA table_info({table})")}
             if name not in columns:
                 self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
-        # 예전 DB의 packet.decoded_samples(NOT NULL)는 빈 글자로 채운다.
+        # 기존 DB의 packet.decoded_samples(NOT NULL, 쓰지 않음)가 남아 있으면 새 줄에 빈 글자를 넣는다(save_packet).
         columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(packet)")}
         self._packet_has_decoded = "decoded_samples" in columns
-        # 진단모델 수신 목록이 MAC·종류·시각으로 찾는 길.
-        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_packet_mac_type_time ON packet(mac, sensor_type, received_at)")
-        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_infer_packet_source ON ai_infer(packet_id, source, id)")
+        # 예전 스키마에서 남은 MAC 빈 device 줄은 화면 목록을 어지럽히므로 지운다(있을 때만).
         empty = self._conn.execute("SELECT COUNT(*) FROM device WHERE mac IS NULL OR TRIM(mac)=''").fetchone()[0]
         if empty:
             self._conn.execute("DELETE FROM device WHERE mac IS NULL OR TRIM(mac)=''")
-        self._conn.commit()
 
     @property
     def model_dir(self):
@@ -404,7 +416,7 @@ class Store(SiteMixin):
     def save_packet(self, item):
         """초음파 수신 원본 한 줄을 packet에 넣고 새 id를 돌려준다(MonitorService가 패킷마다 부른다).
 
-        set_key는 예전 표의 NOT NULL 칸이라 'H|MAC|수신 시각'으로 채운다(초음파는 패킷 하나가 측정 하나).
+        set_key는 web_db와 같은 NOT NULL 칸이라 'H|MAC|수신 시각'으로 채운다(초음파는 패킷 하나가 측정 하나).
         한 패킷마다 commit한다. 서버가 꺼져도 받은 패킷까지는 남는다.
         """
         mac = str(item.get("device") or "UNKNOWN").strip() or "UNKNOWN"

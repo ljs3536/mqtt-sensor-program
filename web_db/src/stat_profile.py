@@ -14,7 +14,7 @@
   window      Welch 창 이름, beta(Kaiser용)
   psd         segment('전체' 또는 8192…128), overlap(%), target(평균 목표 구간 수)
   piezo       PIEZO 환산 {vmax V, amax 계단, sensitivity mV/g}. 분석 화면 PIEZO 칸 기본값(3.89 / 4096 / 100)과 같다.
-              K = 1000 × vmax / amax [mV/Count], g = mV / sensitivity. (2026-11-23 추가. 옛 버전 JSON에는 없어 기본값으로 채운다)
+              K = 1000 × vmax / amax [mV/Count], g = mV / sensitivity. (JSON에 없으면 기본값으로 채운다)
 
 세트 하나 계산(set_stats) — 분석 ZIP(analysis_export)과 같은 graph_psd.axis_psd를 쓴다
   축마다: RAW − 평균 → 필터 → Welch PSD × (g/LSB)² → MEMS 보정 → 가속도 PSD Pa[g²/Hz]

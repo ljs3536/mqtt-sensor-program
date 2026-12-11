@@ -1,8 +1,8 @@
 """조회와 통계 최신화. 수신 콜백에서는 통계를 계산하지 않는다.
 
-통계(measurement)는 2026-11-23부터 'MAC마다 한 시간 한 줄'이고, 계산 기준은 DB stat_profile 버전이다.
+통계(measurement)는 'MAC·종류마다 한 시간 한 줄'이고, 계산 기준은 DB stat_profile 버전이다.
 - 조회(stats, dashboard, store_site.site_rows)는 지금 버전(app_setting 'stat_profile_active') 줄만 본다.
-  지금 버전이 아직 없으면(업그레이드 직후, 재계산 전) 옛 하루 통계 줄(profile_id 없음)을 본다.
+  지금 버전이 아직 없으면(재계산 전) profile_id가 빈 하루 통계 줄(기존 DB에만 있음)을 본다.
 - 최신화(update_statistics)는 매시간 스케줄러가, 재계산(rebuild_statistics)은 기준 저장·관리 버튼이 부른다.
   둘 다 SQLite를 오래 잡지 않는다: 300줄씩 짧게 읽고(self.lock), 잠금 없이 계산하고, 짧게 쓴다.
   계산은 세트당 약 5ms라 수신 저장이 기다리는 시간은 읽기·쓰기 순간뿐이다.
@@ -21,16 +21,16 @@ from web_db.src.grouping import complete_sets, packet_to_template, settled_throu
 # 한 번에 읽는 packet 줄 수(ADXL 약 100세트, HEX 포함 약 10MB). 이만큼 계산하고 쓴 뒤 다음을 읽는다.
 STAT_CHUNK = 300
 ACTIVE_KEY = "stat_profile_active"
-# 통계를 내는 센서 종류(2026-11-23 PIEZO 추가). PIEZO는 패킷 하나가 측정 하나(한 축).
+# 통계를 내는 센서 종류. PIEZO는 패킷 하나가 측정 하나(한 축).
 STAT_SENSORS_SQL = "('ADXL','PIEZO')"
 
 
 def cursor_key(sensor, mac, source=""):
-    """stat_cursor 키. ADXL은 예전처럼 MAC 그대로, PIEZO는 'PIEZO|MAC'(같은 MAC이 두 종류를 보내도 섞이지 않게).
+    """stat_cursor 키. ADXL은 MAC 그대로, PIEZO는 'PIEZO|MAC'(같은 MAC이 두 종류를 보내도 섞이지 않게).
 
-    ADXL 가져온 CSV 줄(packet.source='csv', 2026-11-24)은 'CSV|MAC'. 실시간 줄과 읽기 위치를 따로 둔다
+    ADXL 가져온 CSV 줄(packet.source='csv')은 'CSV|MAC'. 실시간 줄과 읽기 위치를 따로 둔다
     (가져오기가 수신 중에 돌아 두 줄이 id 순서로 섞이므로, 한 위치로 읽으면 세트가 끊긴다).
-    채운 줄(packet.source='fill', 2026-11-24: 실측이 빈 시간을 실측 파형으로 한 시간마다 채운 것)은 'FILL|MAC'.
+    채운 줄(packet.source='fill': 실측이 빈 시간을 실측 파형으로 채운 것, 기존 DB에만 있음)은 'FILL|MAC'.
     PIEZO는 묶을 축이 없어 source를 나누지 않는다.
     """
     if sensor == "ADXL":
@@ -39,7 +39,7 @@ def cursor_key(sensor, mac, source=""):
 
 
 def hour_key(prefix, sensor, profile_id, mac, hour):
-    """measurement.set_key. ADXL 'H|버전|MAC|시'(예전 그대로), PIEZO 'HP|버전|MAC|시'. 2026-11-24 전 'CSV로 시간별 통계'가 만든 옛 줄은 앞이 CSV / CSVP(다시 계산하면 지워진다)."""
+    """measurement.set_key. ADXL 'H|버전|MAC|시', PIEZO 'HP|버전|MAC|시'."""
     return f"{prefix}{'' if sensor == 'ADXL' else 'P'}|{profile_id}|{mac}|{hour}"
 
 
@@ -105,7 +105,7 @@ class QueryMixin:
 
     # ---------- 통계 계산 기준(stat_profile) ----------
     def _active_profile_id(self):
-        """lock을 가진 상태에서 지금 화면·경보가 보는 기준 버전 id. 없으면 0(옛 하루 통계)."""
+        """lock을 가진 상태에서 지금 화면·경보가 보는 기준 버전 id. 없으면 0(profile_id가 빈 하루 통계 줄)."""
         row = self._conn.execute("SELECT value FROM app_setting WHERE key=?", (ACTIVE_KEY,)).fetchone()
         try:
             return int(json.loads(row["value"]).get("id") or 0) if row else 0
@@ -225,7 +225,7 @@ class QueryMixin:
             else:
                 start = now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=hours - 1)
             since = start.strftime("%Y-%m-%dT%H:00:00")
-        # 옛 하루 통계(버전 0)는 hour가 비어 있어 last_at으로 대신 본다.
+        # 하루 통계 줄(버전 0, 기존 DB에만 있음)은 hour가 비어 있어 last_at으로 대신 본다.
         when = "COALESCE(hour, last_at)"
         with self.lock:
             active = self._active_profile_id()
@@ -295,7 +295,7 @@ class QueryMixin:
                 item["latest_srss_mms"] = latest["srss_mms"] if latest else None
                 item["latest_at"] = latest["last_at"] if latest else None
                 if bucket == "hour":
-                    # 시간 줄 그대로(24h 최대 24점, 7d 최대 168점). 시간 줄은 묶음 시(hour), 옛 하루 통계는 마지막 세트 시각.
+                    # 시간 줄 그대로(24h 최대 24점, 7d 최대 168점). 시간 줄은 묶음 시(hour), 하루 통계 줄은 마지막 세트 시각.
                     points = self._conn.execute(
                         f"""
                         SELECT {when} AS t, srss_mms, srss_mms_max, x_mms, y_mms, z_mms, rms, peak, set_count
@@ -334,7 +334,7 @@ class QueryMixin:
             "bucket": bucket,
             "items": items,
             # 통계 화면 안내 줄: 어떤 기준으로 계산한 값인지.
-            "profile": {"id": active, "summary": profile["summary"] if profile else "옛 하루 통계(필터·보정 없음)",
+            "profile": {"id": active, "summary": profile["summary"] if profile else "하루 통계(필터·보정 없음)",
                         "created_at": profile["created_at"] if profile else ""},
         }
 
@@ -379,7 +379,7 @@ class QueryMixin:
     def update_statistics(self):
         """매시간 스케줄러(와 명령줄 import_csv)가 부른다. 지금 기준 버전으로 새 세트만 더한다.
 
-        지금 버전이 아직 없으면(업그레이드 직후 재계산 전) 아무것도 하지 않는다. 재계산이 끝나면 버전이 정해진다.
+        지금 버전이 아직 없으면(새 DB의 첫 재계산 전) 아무것도 하지 않는다. 재계산이 끝나면 버전이 정해진다.
         재계산과 겹치지 않게 stats_lock을 잡는다(뒤에 온 쪽은 기다린다).
         """
         with self.stats_lock:
@@ -672,7 +672,7 @@ class QueryMixin:
             rows = self._conn.execute(
                 "SELECT source, COUNT(*) AS n FROM packet INDEXED BY idx_packet_stream GROUP BY source"
             ).fetchall()
-        # 'fill'(2026-11-24): 실측이 빈 시간을 실측 파형으로 채운 줄. 따로 센다.
+        # 'fill': 실측이 빈 시간을 실측 파형으로 채운 줄(기존 DB에만 있음). 따로 센다.
         result = {"live": 0, "csv": 0, "fill": 0}
         for row in rows:
             result[row["source"] if row["source"] in ("csv", "fill") else "live"] += int(row["n"] or 0)

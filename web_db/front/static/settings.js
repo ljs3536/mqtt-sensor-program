@@ -320,7 +320,7 @@ function paintCsvImport(data) {
   if (data.found) csvText("#csvFound", `${data.found.files}개 파일 · ${data.found.folders}개 폴더 · ${data.found.mb} MB`);
   if (data.packets) {
     const p = data.packets;
-    const fill = Number(p.fill) || 0;  // 실측이 빈 시간을 채운 줄(2026-11-24)
+    const fill = Number(p.fill) || 0;  // 실측이 빈 시간을 채운 줄(기존 DB에만 있음)
     csvText("#csvPackets", `${(p.live + p.csv + fill).toLocaleString()}개 (실시간 수신 ${p.live.toLocaleString()} · CSV에서 가져옴 ${p.csv.toLocaleString()}` +
       `${fill ? ` · 빈 시간 채움 ${fill.toLocaleString()}` : ""})`);
   }

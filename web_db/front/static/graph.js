@@ -1,7 +1,7 @@
 // RAW/FFT 두 차트의 확대, 이동, 축 고정.
 // 휠은 X·Y, 왼쪽 버튼을 누른 채 휠은 X만, 오른쪽 버튼을 누른 채 휠은 Y만.
 // 라이브러리 pan은 끄고, 왼쪽 드래그는 pointer capture로 직접 움직인다.
-// X 눈금 사이에는 세로 점선을 그린다. 기능 설명은 docs/웹-기능상세.md.
+// X 눈금 사이에는 세로 점선을 그린다. 조작 설명은 docs/web_db-화면정리.md "그래프 조작"(web_ultrasonic은 docs/web_ultrasonic-화면정리.md 6장).
 const GraphView = (() => {
   const font = '"Malgun Gothic", "Segoe UI", sans-serif';
 

@@ -1,4 +1,4 @@
-"""화면 HTML. /, /generator, /studio, /dashboard(통계, 파일은 dashboard2.html), /dashboard-old, /settings.
+"""화면 HTML. /, /receiver, /generator, /studio, /dashboard(통계, 파일은 dashboard2.html), /settings.
 
 /generator와 /studio는 설정 서랍이 같다. 서랍은 front/partials/drawer.html 하나에 두고,
 페이지를 보낼 때 `<!-- @include partials/drawer.html -->` 자리에 넣어 한 장의 HTML로 보낸다.
@@ -43,7 +43,7 @@ def home():
 
 @router.get("/receiver")
 def receiver_page():
-    """센서 수신 모니터. CSV와 SQLite에 수신 원본을 남긴다(예전에는 / 주소였다)."""
+    """센서 수신 모니터. CSV와 SQLite에 수신 원본을 남긴다."""
     return FileResponse(FRONT / "index.html")
 
 
@@ -61,15 +61,9 @@ def studio_page():
 
 @router.get("/dashboard")
 def dashboard_page():
-    """통계(2026-11-25부터 통계 2 화면): 위쪽 구간별 수·센서별 SRSS 세로 막대, 센서마다 속도 RMS·RMS g·PEAK 꺾은선,
+    """통계: 위쪽 구간별 수·센서별 SRSS 세로 막대, 센서마다 속도 RMS·RMS g·PEAK 꺾은선,
     '+ 자세히'로 그 센서 통계 창. 메뉴 '통계'가 여기로 온다. 센서 현황 '통계 보기'의 강조(sessionStorage 'dashboard-focus')도 받는다."""
     return FileResponse(FRONT / "dashboard2.html")
-
-
-@router.get("/dashboard-old")
-def dashboard_old_page():
-    """2026-11-24까지의 통계 화면(막대 + 센서 줄). 메뉴에는 없다. 비교용으로만 남겨 두고, 필요 없어지면 지운다."""
-    return FileResponse(FRONT / "dashboard.html")
 
 
 @router.get("/settings")

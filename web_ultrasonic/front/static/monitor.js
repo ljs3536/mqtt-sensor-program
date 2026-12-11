@@ -1,5 +1,5 @@
 /*
- * 센서 수신 모니터(web_ultrasonic, 초음파 전용, 2026-12-02). 예전 monitor-api.js·monitor-draw.js·monitor-db.js를 합쳤다.
+ * 센서 수신 모니터(web_ultrasonic, 초음파 전용).
  *
  * - 연결: 브로커 연결·해제, CSV 저장, 구독 QoS. 서버는 마지막 연결을 기억해 다시 켜지면 그 주소로 다시 연결한다.
  * - 수신 MAC 칩: 이름·마지막 수신·받은 수. 칩을 누르면 그 MAC 그래프, 체크한 MAC(1대)이 명령 대상.

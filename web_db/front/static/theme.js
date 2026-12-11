@@ -4,7 +4,7 @@
  *   html[data-theme]를 정하므로 깜빡이지 않는다.
  * - 바꿀 때 페이지를 새로 고치지 않는다(분석 화면에 열어 둔 데이터가 남는다). data-theme만 바꾸고
  *   watch()로 등록된 차트의 눈금·글자 색을 다시 칠한 뒤 'sensor-theme' 이벤트를 낸다.
- *   차트 색을 스스로 정하는 화면(통계 dashboard.html)은 이 이벤트를 받아 다시 그린다.
+ *   차트 색을 스스로 정하는 화면(통계 dashboard2.html)은 이 이벤트를 받아 다시 그린다.
  */
 (function () {
   var key = "sensor-theme";

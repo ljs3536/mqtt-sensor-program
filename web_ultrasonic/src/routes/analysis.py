@@ -1,6 +1,6 @@
 """/api/analysis. 초음파 추정 dB SPL 환산 설정(web_ultrasonic).
 
-2026-12-02 정리: 진동 그래프 기본값·g/LSB·MEMS 보정·SRSS 한계 API를 지웠다. 주소는 예전과 같게 둔다.
+주소는 web_db와 같다(/api/analysis/ultrasonic-db).
 """
 
 from fastapi import APIRouter, HTTPException

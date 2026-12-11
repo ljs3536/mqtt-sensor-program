@@ -7,7 +7,7 @@
           그 검증 점수, threshold = max(검증 최댓값×1.3, 검증 평균+6σ, 99.9% 지점×1.3). 최소 5건(LDMS는 3건).
     추론: POST {AI}/infer   {location, sensorData: "v|v|…", url}  → {ok, score}
     취소: POST {AI}/update/cancel {location} → {ok, cancelled}  (2026-12-04, 학습 프로세스를 끝낸다)
-- 학습은 백그라운드 작업이다(2026-12-04). POST /api/model/train은 바로 돌아오고, 화면이 상태를 묻는다.
+- 학습은 백그라운드 작업이다. POST /api/model/train은 바로 돌아오고, 화면이 상태를 묻는다.
   한 번에 1개, 예상 시간이 제한 시간(AI_TRAIN_TIMEOUT_S, 기본 3600초)을 넘으면 시작 거절, 넘기면 AI 쪽도 끝낸다.
   취소·실패·시간 초과 때는 모델 파일을 지운다. 상태: training → ready / failed / canceled.
 - sensorData는 초음파 패킷의 FFT 크기 M 320점(센서가 보낸 원본)을 '|'로 이은 글자다. LDMS와 같은 형식.
@@ -103,62 +103,6 @@ def _now():
     return datetime.now().isoformat(timespec="seconds")
 
 
-def _ensure_tables(store):
-    with store.lock:
-        store._conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS ai_model (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL UNIQUE,
-                mac TEXT NOT NULL,
-                model_type TEXT NOT NULL DEFAULT 'CNN',
-                file_key TEXT NOT NULL DEFAULT '',
-                params TEXT NOT NULL DEFAULT '{}',
-                sample_count INTEGER NOT NULL DEFAULT 0,
-                score_min REAL,
-                score_max REAL,
-                score_mean REAL,
-                threshold REAL,
-                status TEXT NOT NULL DEFAULT 'training',
-                error TEXT NOT NULL DEFAULT '',
-                created_at TEXT NOT NULL,
-                trained_at TEXT
-            );
-            CREATE TABLE IF NOT EXISTS ai_model_packet (
-                model_id INTEGER NOT NULL REFERENCES ai_model(id) ON DELETE CASCADE,
-                packet_id INTEGER NOT NULL,
-                PRIMARY KEY (model_id, packet_id)
-            );
-            CREATE TABLE IF NOT EXISTS ai_infer (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                packet_id INTEGER NOT NULL,
-                model_id INTEGER NOT NULL REFERENCES ai_model(id) ON DELETE CASCADE,
-                source TEXT NOT NULL DEFAULT 'auto',
-                score REAL NOT NULL,
-                threshold REAL,
-                anomaly INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_ai_infer_packet ON ai_infer(packet_id, id);
-            CREATE INDEX IF NOT EXISTS idx_ai_infer_model ON ai_infer(model_id, id);
-            """
-        )
-        cols = {row["name"] for row in store._conn.execute("PRAGMA table_info(ai_infer)")}
-        if "source" not in cols:
-            store._conn.execute("ALTER TABLE ai_infer ADD COLUMN source TEXT NOT NULL DEFAULT 'auto'")
-        # 학습 때 AI 서버가 돌려준 점수 목록(JSON). 모델 생성·관리 탭의 점수 분포 그래프용(2026-12-02).
-        cols = {row["name"] for row in store._conn.execute("PRAGMA table_info(ai_model)")}
-        if "train_scores" not in cols:
-            store._conn.execute("ALTER TABLE ai_model ADD COLUMN train_scores TEXT NOT NULL DEFAULT ''")
-        # 학습에 실제로 걸린 시간(초)과 시작 때 계산한 예상 시간(초). 예상 시간 보정용(2026-12-04).
-        if "train_seconds" not in cols:
-            store._conn.execute("ALTER TABLE ai_model ADD COLUMN train_seconds REAL")
-        if "train_estimate" not in cols:
-            store._conn.execute("ALTER TABLE ai_model ADD COLUMN train_estimate REAL")
-        store._conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_infer_packet_source ON ai_infer(packet_id, source, id)")
-        store._conn.commit()
-
-
 def _int(value, name, low=1, high=None):
     try:
         number = int(str(value).strip())
@@ -216,7 +160,6 @@ class ModelService:
         self._train_lock = threading.Lock()
         self._train_job = None
 
-        _ensure_tables(store)
         self._fail_orphan_training()
         self._seed_default_files()
         self._ensure_default_model()
@@ -748,7 +691,7 @@ class ModelService:
     def train(self, body):
         """고른 패킷으로 모델 학습을 시작한다(AI 서버 /update). 바로 돌아오고 학습은 뒤에서 돈다.
 
-        2026-12-04 백그라운드 작업으로 바꿨다(예전: 요청 하나로 최대 30분 기다림).
+        학습은 백그라운드 작업이다.
         - 한 번에 학습 1개만. 돌고 있으면 거절한다(CPU를 나눠 서로 느려지고 실시간 자동 추론도 밀린다).
         - 예상 시간이 제한 시간(TRAIN_TIMEOUT_S)을 넘으면 시작하지 않는다.
         - 화면은 /api/model/train/{id}로 상태를 묻고, /api/model/train/{id}/cancel로 취소한다.
@@ -868,15 +811,15 @@ class ModelService:
                 self._emit_log(f"모델 학습 실패: '{job['name']}': {error}")
                 return
 
-            # 2026-12-10 AI 서버가 LDMS처럼 검증 분리로 바뀌었다. 고른 데이터에서 검증용(20%, 4~50건)을 떼어 학습에 쓰지 않고,
-            # 그 검증 점수로 계산한 임계치를 threshold로 준다(검증 최댓값×1.3, 평균+6σ 중 큰 값).
-            # scores·min·max·mean도 검증 점수다. threshold가 없으면 예전 AI 서버(학습 점수 최댓값 = 임계치)다.
-            if result.get("threshold") is not None:
-                threshold = float(result["threshold"])
-                basis = "validation"
-            else:
-                threshold = float(result.get("max"))
-                basis = "train_max"
+            # AI 서버는 고른 데이터에서 검증용(20%, 4~50건)을 떼어 학습에 쓰지 않고, 그 검증 점수로 계산한 임계치를
+            # threshold로 준다(검증 최댓값×1.3, 평균+6σ, 99.9% 지점×1.3 중 큰 값). scores·min·max·mean도 검증 점수다.
+            if result.get("threshold") is None:
+                self._remove_files(file_key)
+                self._finish_train(model_id, "failed", "AI 서버 응답에 임계치(threshold)가 없습니다")
+                self._emit_log(f"모델 학습 실패: '{job['name']}': AI 서버 응답에 임계치가 없습니다")
+                return
+            threshold = float(result["threshold"])
+            basis = "validation"
             # 점수 목록은 분포 그래프용으로 남긴다(최대 2000개, 소수 6자리).
             scores = [round(float(s), 6) for s in (result.get("scores") or []) if np.isfinite(float(s))][:2000]
             # 학습/검증 건수와 자동 계산 임계치는 params에 함께 남긴다(표를 바꾸지 않음). 화면이 '검증 점수'·'자동 계산값'에 쓴다.

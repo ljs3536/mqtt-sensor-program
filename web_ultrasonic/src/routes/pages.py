@@ -1,8 +1,5 @@
-"""화면 HTML(web_ultrasonic): / 센서 현황, /receiver 센서 수신 모니터, /model 진단모델, /settings 설정.
-
-2026-12-02 정리: 데이터 분석 CSV(/generator), 센서 데이터 분석(/studio), 통계(/dashboard, /dashboard-old)는
-진동용이라 지웠다. 예전 주소로 들어오면 비슷한 화면으로 보낸다(즐겨찾기가 깨지지 않게).
-"""
+"""화면 HTML(web_ultrasonic): / 센서 현황, /receiver 센서 수신 모니터, /model 진단모델, /settings 설정,
+/dashboard 통계(STATS_PAGE_ENABLED가 False면 숨김)."""
 
 from fastapi import APIRouter
 from fastapi.responses import FileResponse, RedirectResponse, Response
@@ -49,14 +46,6 @@ def dashboard_page():
 def settings_page():
     """장치 이름·위치·사진, 화면 표시, 평면도 배치, 실시간 자동 추론 설정."""
     return FileResponse(FRONT / "settings.html")
-
-
-@router.get("/generator")
-@router.get("/studio")
-@router.get("/dashboard-old")
-def removed_page():
-    """지운 화면(진동 분석·구 통계). 진단모델로 보낸다."""
-    return RedirectResponse("/model", status_code=307)
 
 
 @router.get("/favicon.ico", include_in_schema=False)

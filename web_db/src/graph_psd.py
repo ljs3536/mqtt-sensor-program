@@ -31,7 +31,6 @@ import numpy as np
 from web_db.src import core as gen
 from web_db.src.graph_options import (
     ADXL_FFT_UNITS,
-    PIEZO_UNITS,
     piezo_units,
     PIEZO_WINDOWS,
     _filter_kwargs,

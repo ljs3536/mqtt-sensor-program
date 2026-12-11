@@ -2,8 +2,8 @@
  * 진단모델 관리(설정 > 진단모델 탭 #models, 2026-12-02). 진단모델 화면(/model)의 '모델 관리' 탭을 설정으로 옮긴 것.
  *
  * - 모델 목록: 센서로 거르기(기본 전체), 공용 기본 모델 포함. 칸: 이름·대상 센서·상태·실시간(쓰는 센서 수)·학습 수·임계치·추론 수·생성일.
- * - 상세: 이름 변경, 정보(학습값·학습 데이터 기간·학습 점수·추론 수), 실시간 자동 추론 적용/해제,
- *   임계치(학습 점수 분포 + 임계치 선), 학습 데이터 보기 · 이 모델로 테스트(→ /model), 삭제.
+ * - 상세: 이름 변경, 정보(학습값·학습 데이터 기간·검증 점수·추론 수), 실시간 자동 추론 적용/해제,
+ *   임계치(검증 점수 분포 + 임계치 선), 학습 데이터 보기 · 이 모델로 테스트(→ /model), 삭제.
  * - 다른 화면과 잇기(sessionStorage, 한 번 읽고 지움):
  *     'model-manage-focus' = 모델 id  ← 진단모델 모달 '모델 관리에서 보기'
  *     'model-goto' = {tab, mac, model_id, train_of} → /model 이 읽는다('이 모델로 테스트', '학습 데이터 보기')
@@ -37,7 +37,7 @@
     $("mmResult").dataset.tone = tone || "";
   }
 
-  /* 학습 점수 분포 그래프(graph.js가 있으면 확대·값 고정 등 같은 조작) */
+  /* 검증 점수 분포 그래프(graph.js가 있으면 확대·값 고정 등 같은 조작) */
   let chart = null;
   function scoreChart() {
     // graph.js의 GraphView는 최상위 const라 window.GraphView로는 보이지 않는다. typeof로 확인한다.
@@ -193,12 +193,13 @@
     result(`${deviceName(mac)}: 실시간 자동 추론 모델 '${data.model_name}'`, "ok");
   }
 
-  /** 점수 이름. 2026-12-10부터 AI 서버는 학습에 안 쓴 검증 데이터의 점수를 준다(params.val_count가 있으면 그 방식).
-   *  그 전에 만든 모델은 학습 데이터 자신의 점수다. */
+  /** 점수 이름. AI 서버는 학습에 안 쓴 검증 데이터의 점수를 준다(params.val_count가 있음).
+   *  기존 DB에 남은, 검증 분리 전에 만든 모델은 학습 데이터 자신의 점수다. */
   function scoreLabel(m) {
     return m && m.params && m.params.val_count != null ? "검증 점수" : "학습 점수";
   }
-  /** '자동 계산값' 버튼 값: 학습 때 계산한 임계치(params.auto_threshold). 예전 모델은 학습 점수 최댓값(그때의 자동 임계치). */
+  /** '자동 계산값' 버튼 값: 학습 때 계산한 임계치(params.auto_threshold).
+   *  기존 DB에 남은 검증 분리 전 모델은 학습 점수 최댓값(그때의 자동 임계치). */
   function autoThreshold(m) {
     if (!m) return null;
     if (m.params && m.params.auto_threshold != null) return Number(m.params.auto_threshold);
@@ -214,8 +215,8 @@
     const plot = scoreChart();
     if (!scores.length || !plot) {
       $("mmScoreNote").textContent = !scores.length
-        ? (m && m.is_default ? "공용 기본 모델은 학습 점수 기록이 없습니다." : m && m.status !== "ready" ? "학습이 끝나지 않아 학습 점수가 없습니다."
-        : "학습 점수 기록이 없습니다(점수 저장 기능 이전에 만든 모델).") : "";
+        ? (m && m.is_default ? "공용 기본 모델은 점수 기록이 없습니다." : m && m.status !== "ready" ? "학습이 끝나지 않아 점수가 없습니다."
+        : "점수 기록이 없습니다.") : "";
       if (plot) { plot.data.datasets = []; plot.update("none"); }
       return;
     }

@@ -1,4 +1,4 @@
-"""센서 종류별 화면 표시(2026-11-25). device.kind_view(JSON 글자)를 읽고 쓰는 규칙을 한곳에 둔다.
+"""센서 종류별 화면 표시. device.kind_view(JSON 글자)를 읽고 쓰는 규칙을 한곳에 둔다.
 
 왜 있나: 같은 MAC이 PIEZO·MEMS(ADXL)·초음파를 섞어 보내면(SENSORTYPE을 바꿨거나 시험 데이터가 섞인 운영 CSV)
 통계 화면에 같은 이름이 두 줄로 나오고, 센서 현황 판정이 가장 늦은 통계 종류에 따라 오락가락한다.
@@ -8,7 +8,7 @@
   1  = 보임
   0  = 사용자가 숨김(설정 > 장치 종류 칸을 끔)
   -1 = 새 종류라 자동으로 숨김(그 MAC에 이미 다른 종류가 있는데 새 종류 패킷이 처음 들어옴)
-  키 없음 = 그 종류를 받은 적 없음 → 보이는 것으로 본다(옛 동작과 같음).
+  키 없음 = 그 종류를 받은 적 없음 → 보이는 것으로 본다.
   빈 글자('')·{} = 아직 아무 종류도 안 받음. 처음 들어온 종류는 1(보임)이 된다.
 
 숨겨도 하는 일: 수신 저장(CSV·packet), 매시 통계 계산, 수신 판정(정상·지연·미수신). 화면에서만 뺀다
@@ -103,7 +103,7 @@ def note_kind(conn, mac, sensor_type):
 
 
 def backfill_sql():
-    """옛 DB에 kind_view 칸을 처음 만들 때 채울 (mac, 종류) 목록 쿼리. MAC마다 처음 받은(가장 작은 id) 종류 순."""
+    """기존 DB에 kind_view 칸을 처음 만들 때 채울 (mac, 종류) 목록 쿼리. MAC마다 처음 받은(가장 작은 id) 종류 순."""
     return ("SELECT mac, sensor_type, MIN(id) AS first_id FROM packet "
             "WHERE mac IS NOT NULL AND mac<>'' GROUP BY mac, sensor_type ORDER BY mac, first_id")
 
@@ -111,7 +111,7 @@ def backfill_sql():
 def backfill(rows):
     """backfill_sql 결과 → {mac: kind_view 글자}. 처음 받은 종류만 보임, 나머지는 자동 숨김(-1).
 
-    2026-11-25 적용 때: 865872312270(MOP2)은 PIEZO를 먼저 받고 시험용 ADXL CSV가 뒤에 들어와 ADXL이 숨김이 된다.
+    예: PIEZO를 먼저 받고 시험용 ADXL CSV가 뒤에 들어온 MAC은 ADXL이 숨김이 된다.
     """
     result = {}
     for row in rows:

@@ -13,7 +13,7 @@ _item(CSV 한 줄 → item)은 csv_import도 같이 쓴다.
 읽는 파일: 폴더 안의 `{MAC}_{종류}_sensorData_hex.csv`만 읽는다.
 - HEX가 수신 원본이다. `_decoded_samples.csv`는 HEX를 푼 결과라서 읽지 않고,
   실시간 수신(MonitorService._remember)과 같은 디코드 함수로 HEX를 다시 푼다(디코드가 안 되는 줄은 건너뜀).
-  DB에는 HEX만 남는다(packet.decoded_samples는 2026-11-23부터 쓰지 않음).
+  DB에는 HEX만 남는다.
 - received_at, seq, tick, 배터리, samplerate, numofsample, payload_bytes는 CSV 값을 그대로 쓴다.
 
 넣는 순서: 모든 파일의 줄을 received_at 순으로 섞어서 넣는다.

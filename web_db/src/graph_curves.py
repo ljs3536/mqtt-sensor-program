@@ -10,7 +10,6 @@ from web_db.src import graph_psd
 from web_db.src.graph_options import (
     ADXL_FFT_UNITS,
     ADXL_RAW_UNITS,
-    PIEZO_UNITS,
     piezo_units,
     PIEZO_WINDOWS,
     SRSS_MISSING,
@@ -229,8 +228,7 @@ def _piezo_curves(packet, averaged, options):
     factor = gen.window_correction_label(gen.fft_window(count or raw.size, window), correction_mode)
     if averaged and "PIEZO" in averaged:
         freq, peak, _used = averaged["PIEZO"]
-    # 표시 단위(2026-11-25): MEMS처럼 RAW와 FFT를 따로 고른다(piezo_units, 옛 한 칸 unit도 받음).
-    # 축 이름도 MEMS('ADXL 단위')와 같은 규칙 'PIEZO 단위'(전에는 'Count (centered)', 'mV (AC)' 등).
+    # 표시 단위: MEMS처럼 RAW와 FFT를 따로 고른다(piezo_units). 축 이름도 MEMS와 같은 규칙 'PIEZO 단위'.
     # RAW는 평균을 뺀 값(AC)이다. MEMS RAW는 중력이 남는 것과 다르다(PIEZO는 상수 오프셋 Amax/2만 빠짐).
     raw_mode, fft_mode = piezo_units(piezo)
     g_per_count = scale / sens  # g / Count = K / 감도

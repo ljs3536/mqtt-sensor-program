@@ -60,14 +60,15 @@ class Store(QueryMixin, SiteMixin):
         """테이블과 인덱스가 없으면 만든다. 이미 있으면 그대로 둔다.
 
         테이블 역할은 docs/web_db-DB명세서.md에 있다.
-        - device: MAC 명부, 표시 이름, 마지막 수신 정보
-        - packet: 수신 원본. 지우지 않는다
-        - measurement: 최신화 구간마다 한 줄인 통계
-        - stat_cursor: MAC별 통계 읽기 위치
-        - srss_limit, sensor_config, stat_meta: 한계값, 마지막 설정 JSON, 마지막 최신화 시각
-        - app_setting: 키별 JSON 설정(지금은 'mqtt' 자동 연결 값)
-        - site_state, site_state_history: 센서별 지금 상태와 시작 시각, 상태가 바뀐 기록(site_watch가 1분마다)
-        - floor_plan, sensor_placement: 대문 평면도(여러 장, 탭 순서 sort_order)와 센서 아이콘 위치(비율 0~1).
+        - device: MAC 명부, 표시 이름·위치·표시 여부·종류별 표시(kind_view.py), 마지막 수신 정보
+        - packet: 수신 원본. 지우지 않는다. source ''(실시간) / 'csv'(설정 'CSV 데이터 가져오기')
+        - measurement: MAC·종류마다 한 시간 한 줄인 통계. profile_id = 계산에 쓴 stat_profile.id
+        - stat_profile: 통계 계산 기준 버전. 지금 버전은 app_setting 'stat_profile_active'({"id": n})
+        - stat_cursor: 통계 읽기 위치(키는 store_query.cursor_key), stat_meta: 마지막 최신화 시각
+        - srss_limit: MAC별 진동 구간 경계(위험 기준, 양호·주의 상한. 비면 limits.zone_bounds가 ISO 비율)
+        - sensor_config: 마지막 설정 JSON, app_setting: 키별 JSON 설정
+        - site_state, site_state_history: 센서별 지금 상태, 상태가 바뀐 기록(acked_at = 알림 확인 시각)
+        - floor_plan, sensor_placement: 평면도(여러 장, 탭 순서 sort_order)와 센서 아이콘 위치(비율 0~1).
           평면도 한 장에 센서 여러 개, 센서 하나는 평면도 한 장에만
         """
         self._conn.executescript(
@@ -104,7 +105,8 @@ class Store(QueryMixin, SiteMixin):
                 freq_start_khz REAL,
                 freq_end_khz REAL,
                 set_key TEXT NOT NULL,
-                set_no INTEGER
+                set_no INTEGER,
+                source TEXT NOT NULL DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS idx_packet_mac_time ON packet(mac, received_at);
             CREATE INDEX IF NOT EXISTS idx_packet_set ON packet(set_key);
@@ -126,12 +128,28 @@ class Store(QueryMixin, SiteMixin):
                 first_at TEXT,
                 last_at TEXT,
                 computed_at TEXT,
-                through_id INTEGER
+                through_id INTEGER,
+                profile_id INTEGER,
+                hour TEXT,
+                x_mms REAL,
+                y_mms REAL,
+                z_mms REAL,
+                srss_mms_max REAL,
+                first_id INTEGER,
+                notes TEXT NOT NULL DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS idx_measurement_mac_time ON measurement(mac, received_at);
+            CREATE TABLE IF NOT EXISTS stat_profile (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                settings TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS srss_limit (
                 mac TEXT PRIMARY KEY,
                 limit_mm_s REAL NOT NULL,
+                good_mm_s REAL,
+                caution_mm_s REAL,
                 updated_at TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS sensor_config (
@@ -187,105 +205,85 @@ class Store(QueryMixin, SiteMixin):
                 state TEXT NOT NULL,
                 link TEXT NOT NULL DEFAULT '',
                 alarm TEXT NOT NULL DEFAULT '',
-                changed_at TEXT NOT NULL
+                changed_at TEXT NOT NULL,
+                acked_at TEXT NOT NULL DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS idx_state_history_time ON site_state_history(changed_at);
             CREATE INDEX IF NOT EXISTS idx_state_history_mac ON site_state_history(mac, changed_at);
-            CREATE INDEX IF NOT EXISTS idx_measurement_mac_time ON measurement(mac, last_at);
             DROP TABLE IF EXISTS daily_stat;
             """
         )
-        # 평면도 여러 장(탭 순서). 한 장만 쓰던 때 만든 floor_plan에는 sort_order가 없어서 붙인다.
-        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(floor_plan)")}
-        if "sort_order" not in columns:
+        self._upgrade_existing()
+        # 아래 두 인덱스는 기존 DB에 열(packet.source, measurement.profile_id)을 더한 뒤에 만든다.
+        # 세트 묶기·통계가 'MAC·종류·source 안에서 id 순'으로 읽는 길(큰 HEX 칸이 있는 표 본문을 읽지 않게).
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_packet_stream ON packet(mac, sensor_type, source, id)")
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_measurement_profile ON measurement(profile_id, mac, hour)")
+        self._conn.commit()
+
+    def _columns(self, table):
+        """테이블의 열 이름 집합."""
+        return {row["name"] for row in self._conn.execute(f"PRAGMA table_info({table})")}
+
+    def _upgrade_existing(self):
+        """기존 DB(예전 버전 서버가 만든 sensor.sqlite)를 그대로 열어도 되게 빠진 열을 더한다.
+
+        새 DB는 위 CREATE로 모든 열이 이미 있어서 여기서 하는 일이 없다.
+        기존 DB를 새 코드에 덮어씌워 그대로 쓸 때를 대비해 지우지 않고 둔다. 값이 바뀌는 일은 없고
+        빈 열을 기본값으로 더하는 것뿐이다(아래 '옛 열 지우기'·'빈 MAC 줄 지우기'만 예외).
+        """
+        # 평면도 여러 장(탭 순서). 한 장만 쓰던 DB의 floor_plan에는 sort_order가 없다.
+        if "sort_order" not in self._columns("floor_plan"):
             self._conn.execute("ALTER TABLE floor_plan ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0")
-        # 최근 알림 '확인'(2026-11-19). 확인한 시각이 있으면 대문 알림 목록에서 숨긴다(기록은 남긴다).
-        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(site_state_history)")}
-        if "acked_at" not in columns:
+        # 최근 알림 '확인' 시각. 있으면 대문 알림 목록에서 숨긴다(기록은 남긴다).
+        if "acked_at" not in self._columns("site_state_history"):
             self._conn.execute("ALTER TABLE site_state_history ADD COLUMN acked_at TEXT NOT NULL DEFAULT ''")
-        # 통계 계산 기준 버전(2026-11-23, stat_profile.py). 버전은 지우지 않고 쌓는다. 지금 쓰는 버전은
-        # app_setting 'stat_profile_active'({"id": n}). 없으면(업그레이드 직후) 옛 하루 통계(profile_id 없음)를 보인다.
-        self._conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS stat_profile (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                settings TEXT NOT NULL,
-                note TEXT NOT NULL DEFAULT '',
-                created_at TEXT NOT NULL
-            )
-            """
-        )
-        # 한 시간 한 줄 통계(2026-11-23)에 쓰는 칸. 옛 하루 통계 줄은 이 칸이 비어 있다(profile_id NULL).
-        # - profile_id: 계산에 쓴 stat_profile.id. 화면·경보는 지금 버전 줄만 본다.
-        # - hour: 묶음 키 'YYYY-MM-DDTHH:00:00'(세트 마지막 축 수신 시각의 시).
-        # - x_mms/y_mms/z_mms: 축별 속도 RMS 평균, srss_mms_max: 그 시간 세트 중 SRSS 최대.
-        # - first_id: 그 시간 첫 세트의 가장 작은 packet id(through_id와 함께 원본 범위).
-        # - notes: 그 Fs에서 쓸 수 없어 끈 필터 등 계산 메모(JSON 목록).
-        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(measurement)")}
+        # 한 시간 한 줄 통계 칸. 하루 통계만 있던 DB의 줄은 이 칸이 비어 있다(profile_id NULL, store_query가 0으로 본다).
+        columns = self._columns("measurement")
         for name, kind in (("profile_id", "INTEGER"), ("hour", "TEXT"), ("x_mms", "REAL"), ("y_mms", "REAL"),
                            ("z_mms", "REAL"), ("srss_mms_max", "REAL"), ("first_id", "INTEGER"),
                            ("notes", "TEXT NOT NULL DEFAULT ''")):
             if name not in columns:
                 self._conn.execute(f"ALTER TABLE measurement ADD COLUMN {name} {kind}")
-        self._conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_measurement_profile ON measurement(profile_id, mac, hour)"
-        )
-        # 진동 평가 구간(2026-11-23, limits.zone_bounds): MAC마다 양호 상한·주의 상한. 비어 있으면 한계의 ISO 비율.
-        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(srss_limit)")}
+        # 진동 평가 구간: MAC마다 양호 상한·주의 상한. 비어 있으면 limits.zone_bounds가 ISO 비율로 정한다.
+        columns = self._columns("srss_limit")
         for name in ("good_mm_s", "caution_mm_s"):
             if name not in columns:
                 self._conn.execute(f"ALTER TABLE srss_limit ADD COLUMN {name} REAL")
-        # 지금 코드가 읽지도 쓰지도 않는 옛 열은 지운다(2026-11-23). device·measurement는 작은 표라 바로 끝난다.
-        # 다른 프로그램이 DB를 잡고 있는 등으로 실패하면 그대로 두고 서버는 뜬다(값이 비어 있을 뿐 동작 영향 없음).
-        # device.location(설치 위치)은 2026-11-23에 지웠다가 2026-11-24에 다시 쓴다(설정 > 장치 '위치' 칸).
-        # 그래서 지우는 목록에서 빼고, 없으면(이미 지운 DB) 빈 값으로 다시 만든다. 지워졌던 값은 돌아오지 않는다.
-        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(device)")}
+        # device: 설치 위치, 표시 여부, 종류별 표시(kind_view.py).
+        columns = self._columns("device")
         if "location" not in columns:
             self._conn.execute("ALTER TABLE device ADD COLUMN location TEXT NOT NULL DEFAULT ''")
-        # device.visible(2026-11-24): 설정 > 장치 '표시' 체크. 0이면 이름이 있어도 센서 현황·분석·통계에서 숨긴다.
-        # 옛 줄은 모두 보이게(1). 수신 저장·통계 계산과는 상관없다.
         if "visible" not in columns:
             self._conn.execute("ALTER TABLE device ADD COLUMN visible INTEGER NOT NULL DEFAULT 1")
-        # device.kind_view(2026-11-25): 종류(PIEZO·MEMS·초음파)별 화면 표시. 규칙은 kind_view.py.
-        # 옛 DB에 처음 만들 때는 packet에서 MAC마다 처음 받은 종류만 보임, 그 뒤에 들어온 종류는 자동 숨김(-1)으로 채운다.
-        # (packet 인덱스 idx_packet_stream만 훑으므로 한 번만 잠깐 걸린다.)
         if "kind_view" not in columns:
+            # 처음 만들 때는 packet에서 MAC마다 처음 받은 종류만 보임, 뒤에 들어온 종류는 자동 숨김(-1)으로 채운다.
             self._conn.execute("ALTER TABLE device ADD COLUMN kind_view TEXT NOT NULL DEFAULT ''")
-            if self._conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='packet'").fetchone():
-                filled = kind_view.backfill(self._conn.execute(kind_view.backfill_sql()).fetchall())
-                self._conn.executemany("UPDATE device SET kind_view=? WHERE mac=?", [(v, m) for m, v in filled.items()])
+            filled = kind_view.backfill(self._conn.execute(kind_view.backfill_sql()).fetchall())
+            self._conn.executemany("UPDATE device SET kind_view=? WHERE mac=?", [(v, m) for m, v in filled.items()])
+        # 지금 코드가 읽지도 쓰지도 않는 옛 열은 지운다(작은 표라 바로 끝난다). 실패하면 그대로 두고 서버는 뜬다.
         for table, names in (("device", ("asset_no",)),
                              ("measurement", ("packet_id", "packet_x_id", "packet_y_id", "packet_z_id"))):
-            columns = {row["name"] for row in self._conn.execute(f"PRAGMA table_info({table})")}
+            columns = self._columns(table)
             for name in names:
                 if name in columns:
                     try:
                         self._conn.execute(f"ALTER TABLE {table} DROP COLUMN {name}")
                     except sqlite3.DatabaseError:
                         pass
-        # packet.decoded_samples(HEX를 푼 샘플 글자): 2026-11-23부터 읽는 곳이 없다(통계도 HEX를 읽음).
-        # DB 크기의 절반쯤이라 새 DB에는 만들지 않는다. 옛 DB는 열이 남아 있으면 빈 글자로만 채운다
-        # (NOT NULL). 이미 쌓인 값을 지우고 파일을 줄이는 것은 packet 표 전체를 다시 쓰는 일이라
-        # 서버 시작 때 하지 않고, 서버를 멈춘 뒤 `python -m web_db.src.compact_db`로 한다.
-        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(packet)")}
+        # packet.decoded_samples(HEX를 푼 샘플 글자): 읽는 곳이 없어 새 DB에는 만들지 않는다.
+        # 기존 DB에 열이 남아 있으면 NOT NULL이라 새 줄에 빈 글자를 넣는다(_packet_values).
+        # 쌓인 값을 지우고 파일을 줄이려면 서버를 멈춘 뒤 `python -m web_db.src.compact_db`.
+        columns = self._columns("packet")
         self._packet_has_decoded = "decoded_samples" in columns
-        # packet.source(2026-11-24): 이 줄이 어디서 왔는지. '' = 실시간 수신(save_packet),
-        # 'csv' = 설정 > 통계 데이터 'CSV 데이터 가져오기'로 넣은 옛 CSV 줄(import_packets, csv_import.py).
-        # 가져오기는 수신 중에도 돌아서 옛 줄과 실시간 줄이 id 순서로 섞인다. 그래서
-        # - 실시간 세트 묶기(grouping.assign_set)는 source=''인 직전 패킷만 보고,
-        # - 매시간 통계·재계산은 source별로 따로 읽는다(store_query._compute_adxl, 읽기 위치 키도 따로).
-        # 옛 DB의 줄은 모두 실시간 수신이라 기본값 ''가 맞다.
+        # packet.source: '' = 실시간 수신, 'csv' = 'CSV 데이터 가져오기', 'fill' = 빈 시간 채움(기존 DB에만 있음).
+        # 기존 DB의 줄은 모두 실시간 수신이라 기본값 ''가 맞다.
         if "source" not in columns:
             self._conn.execute("ALTER TABLE packet ADD COLUMN source TEXT NOT NULL DEFAULT ''")
-        # 세트 묶기·통계가 'MAC·종류·source 안에서 id 순'으로 읽는 길(가져온 줄이 많아도 실시간 저장이 느려지지 않게).
-        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_packet_stream ON packet(mac, sensor_type, source, id)")
-        # 옛 스키마에서 남은 MAC 빈 device 줄(mac이 NULL)은 화면 목록을 어지럽히므로 지운다.
-        # 있을 때만 지운다. 늘 DELETE를 하면 다른 프로그램(DB Browser 등)이 쓰기 잠금을 잡고 있을 때
-        # 서버가 시작조차 못 한다(읽기는 WAL이라 잠금과 상관없이 된다).
+        # 예전 스키마에서 남은 MAC 빈 device 줄은 화면 목록을 어지럽히므로 지운다.
+        # 있을 때만 지운다(늘 DELETE하면 다른 프로그램이 쓰기 잠금을 잡고 있을 때 서버가 못 뜬다).
         empty = self._conn.execute("SELECT COUNT(*) FROM device WHERE mac IS NULL OR TRIM(mac)=''").fetchone()[0]
         if empty:
             self._conn.execute("DELETE FROM device WHERE mac IS NULL OR TRIM(mac)=''")
-        self._conn.commit()
 
     def save_display_name(self, mac, name, location=None):
         """MAC의 표시 이름(과 설치 위치)을 device에 저장한다.
@@ -327,7 +325,7 @@ class Store(QueryMixin, SiteMixin):
         return {"mac": mac, "visible": bool(visible)}
 
     def set_device_kind(self, mac, kind, shown):
-        """설정 > 장치 종류 칸(PIEZO·MEMS·초음파) 저장(2026-11-25). shown=False면 그 종류를 화면에서만 뺀다.
+        """설정 > 장치 종류 칸(PIEZO·MEMS·초음파) 저장. shown=False면 그 종류를 화면에서만 뺀다.
 
         돌려줌: {"mac", "kind", "shown", "kind_view": {종류: 값}}. 없는 MAC·모르는 종류면 ValueError.
         """
@@ -420,7 +418,7 @@ class Store(QueryMixin, SiteMixin):
     def save_zones(self, mac, good, caution, limit):
         """세 경계를 저장한다. good·caution이 둘 다 비어 있으면(None·'') 자동(ISO 비율)으로 되돌린다.
 
-        0 < 양호 상한 < 주의 상한 < 위험 기준이어야 한다. 위험 기준은 예전 SRSS 한계와 같은 칸이다.
+        0 < 양호 상한 < 주의 상한 < 위험 기준이어야 한다. 위험 기준은 그래프의 SRSS 한계와 같은 값이다.
         """
         key = self.limit_key(mac)
         number = float(limit)
@@ -560,7 +558,6 @@ class Store(QueryMixin, SiteMixin):
         - 센서 종류: kind가 ULTRASONIC이면 초음파(축 H), ADXL-로 시작하면 ADXL, 나머지는 PIEZO.
         - sample_rate: 수신 JSON 값을 그대로 둔다(_rate). 장비 코드 `0x0F`도 글자로 남고,
           Hz로 읽는 것은 쓰는 쪽(통계 stat_profile, 그래프)이 normalize_sample_rate로 한다.
-        - decoded_samples는 2026-11-23부터 쓰지 않는다. 옛 DB에 열이 남아 있으면 빈 글자를 넣는다(_migrate 설명).
         - set_key / set_no: assign_set이 직전 패킷과 seq를 비교해 정한다. 같은 lock 안에서
           '직전 패킷 조회 → INSERT'를 하므로, 두 패킷이 같은 직전 값을 보고 번호가 꼬이지 않는다.
         한 패킷마다 commit한다. 서버가 꺼져도 받은 패킷까지는 남는다.
@@ -613,12 +610,13 @@ class Store(QueryMixin, SiteMixin):
             _float(meta.get("freq_end_khz")) if meta else None,
         ]
         if self._packet_has_decoded:
+            # 기존 DB의 NOT NULL 열(_upgrade_existing 설명). 값은 쓰지 않으므로 빈 글자.
             names.append("decoded_samples")
             values.append("")
         return mac, sensor_type, axis, seq, received, names, values
 
     def import_packets(self, sets):
-        """옛 CSV 패킷 묶음을 packet에 넣는다(설정 'CSV 데이터 가져오기', csv_import.py).
+        """CSV 패킷 묶음을 packet에 넣는다(설정 'CSV 데이터 가져오기', csv_import.py).
 
         sets: [[item, ...], ...]. 묶음 하나 = ADXL X/Y/Z 한 세트(축이 빠질 수 있음) 또는 PIEZO·초음파 패킷 하나.
               item은 save_packet과 같은 모양(import_csv._item).
@@ -644,7 +642,7 @@ class Store(QueryMixin, SiteMixin):
             latest = {}
             first_kind = {}  # (mac, 종류) → 이 묶음에서 가장 이른 수신 시각(kind_view 기록 순서)
             # 중복 확인: MAC마다 이 묶음의 수신 시각 범위를 (mac, received_at) 인덱스로 한 번에 읽어 둔다.
-            # 줄마다 따로 물으면 SQLite가 다른 인덱스를 골라 표 본문을 읽느라 묶음당 100ms 넘게 걸렸다(2026-11-24 측정).
+            # 줄마다 따로 물으면 SQLite가 다른 인덱스를 골라 표 본문(큰 HEX)을 읽어 느려진다.
             span = {}
             for rows in prepared:
                 for mac, _type, _axis, _seq, received, _n, _v, _i in rows:
@@ -668,7 +666,7 @@ class Store(QueryMixin, SiteMixin):
                 mac, sensor_type = rows[0][0], rows[0][1]
                 if (mac, sensor_type) not in numbers:
                     # 번호는 늘 최대+1로 매기므로 가장 큰 id 줄의 set_no가 최대다. MAX(set_no)로 찾으면 set_no가 큰 HEX 칸
-                    # 뒤에 있어 그 MAC의 가져온 줄을 전부(넘침 페이지까지) 읽게 되어 잠금이 길어진다(2026-11-24 측정 0.7초).
+                    # 뒤에 있어 그 MAC의 가져온 줄을 전부(넘침 페이지까지) 읽게 되어 잠금이 길어진다.
                     row = self._conn.execute(
                         "SELECT set_no FROM packet WHERE mac=? AND sensor_type=? AND source='csv' ORDER BY id DESC LIMIT 1",
                         (mac, sensor_type),
@@ -691,8 +689,7 @@ class Store(QueryMixin, SiteMixin):
                         latest[mac] = (received, str(item.get("gw") or ""), str(item.get("battery") or ""), sensor_type)
             now = _iso()
             # 마지막 수신 정보는 이 묶음의 가장 늦은 시각이 지금 값보다 늦을 때만 바꾼다(빈 값 ''은 어떤 시각보다 작다).
-            # 2026-11-24 고침: 전에는 'last_at이 비어 있을 때만' 채워서, 새 DB에 가져오면 첫 묶음(가장 옛 시각)에서 멈췄다
-            # → 실시간 수신 전까지 센서 현황이 옛 시각 기준 '미수신'. 실시간 값은 늘 CSV보다 늦어 덮이지 않는다.
+            # 실시간 값은 늘 CSV보다 늦으므로 CSV 값으로 덮이지 않는다.
             for mac, (received, gw, battery, sensor_type) in latest.items():
                 self._conn.execute(
                     """
