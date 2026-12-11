@@ -12,11 +12,21 @@ try:
 except ImportError:
     from model_ultrasonic_cnn import Classifier
 
+try:
+    from .model_io import resolve_model_pair, load_checkpoint, load_prototype
+except ImportError:
+    from model_io import resolve_model_pair, load_checkpoint, load_prototype
+
 MAX_MODEL_CACHE = 32
 
 
 def load_cached_model(cache: OrderedDict, ckpt_path: str, proto_path: str):
-    """(경로, mtime_ns) 기준으로 모델과 prototype을 캐싱한다. 파일이 교체되면 자동으로 다시 로드."""
+    """(경로, mtime_ns) 기준으로 모델과 prototype을 캐싱한다. 파일이 교체되면 자동으로 다시 로드.
+
+    2026-12-10 LDMS와 맞춤: 읽기는 model_io(바꿔치기와 겹치면 한 번 더 읽기), prototype은 ckpt 안의 것을 먼저 쓴다
+    (ckpt와 prototype이 항상 같은 학습 결과). LDMS는 캐시를 없앴지만 여기서는 둔다. 학습 저장이 임시 파일 → 바꿔치기라
+    파일이 바뀌면 mtime이 달라져 캐시가 저절로 버려지고, 패킷마다 1 MB ckpt를 다시 읽지 않아도 된다.
+    """
     key = (ckpt_path, proto_path)
     stamp = (os.stat(ckpt_path).st_mtime_ns, os.stat(proto_path).st_mtime_ns)
     hit = cache.get(key)
@@ -24,7 +34,7 @@ def load_cached_model(cache: OrderedDict, ckpt_path: str, proto_path: str):
         cache.move_to_end(key)
         return hit[1], hit[2]
 
-    bundle = torch.load(ckpt_path, map_location='cpu')
+    bundle = load_checkpoint(ckpt_path)
     state_dict = bundle['state_dict'] if isinstance(bundle, dict) and 'state_dict' in bundle else bundle
     n_filters = int(bundle.get('n_filters', 20)) if isinstance(bundle, dict) else 20
 
@@ -32,7 +42,7 @@ def load_cached_model(cache: OrderedDict, ckpt_path: str, proto_path: str):
     model.load_state_dict(normalize_state_dict(state_dict), strict=False)
     model.eval()
 
-    prototype = np.load(proto_path).astype(np.float32)
+    prototype = load_prototype(proto_path, bundle).astype(np.float32)
     proto = torch.from_numpy(prototype).float()
     if proto.ndim == 2:
         proto = proto.squeeze(0)
@@ -46,7 +56,11 @@ def load_cached_model(cache: OrderedDict, ckpt_path: str, proto_path: str):
 
 def parse_signal_text(text: str) -> np.ndarray:
     parts = [p.strip() for p in str(text).split('|') if p.strip() != '']
-    return np.asarray([float(p) for p in parts], dtype=np.float32)
+    arr = np.asarray([float(p) for p in parts], dtype=np.float32)
+    # 2026-12-10(LDMS A-4): NaN/Inf가 섞이면 점수가 NaN이 된다. 받지 않고 오류로 돌려준다.
+    if arr.size == 0 or not np.isfinite(arr).all():
+        raise ValueError('추론 데이터에 비어 있거나 유효하지 않은 값(NaN/Inf)이 있습니다')
+    return arr
 
 
 def parse_args():
@@ -91,19 +105,9 @@ def main():
             proto_path = os.path.join(url, f'{location}_prototype.npy')
             default_proto_path = os.path.join(url, 'default_prototype.npy')
 
-            if os.path.exists(ckpt_path):
-                target_ckpt = ckpt_path
-            elif os.path.exists(default_ckpt_path):
-                target_ckpt = default_ckpt_path
-            else:
-                raise FileNotFoundError(f'Checkpoint not found: {ckpt_path}')
-
-            if os.path.exists(proto_path):
-                target_npy = proto_path
-            elif os.path.exists(default_proto_path):
-                target_npy = default_proto_path
-            else:
-                raise FileNotFoundError(f'Model not found: {proto_path}')
+            # 센서별 ckpt·prototype이 둘 다 있을 때만 센서별 모델, 아니면 기본 모델 짝을 쓴다(2026-12-10 LDMS와 같음).
+            # 예전에는 센서별 ckpt + 기본 prototype처럼 서로 다른 모델의 파일을 섞어 쓸 수 있었다.
+            target_ckpt, target_npy = resolve_model_pair(ckpt_path, proto_path, default_ckpt_path, default_proto_path)
 
             # ----------------------------
             # 모델·prototype 로드 (파일 mtime 기반 LRU 캐시)
@@ -125,6 +129,10 @@ def main():
 
                 dist = torch.norm(emb - proto)
                 score = float(dist.item())
+
+            # NaN 점수는 JSON으로 내보낼 수 없어(HTTP 500) 실패로 돌려준다(2026-12-10, LDMS A-4).
+            if not np.isfinite(score):
+                raise ValueError('점수가 유효하지 않은 값(NaN/Inf)입니다')
 
             # ----------------------------
             # 결과
