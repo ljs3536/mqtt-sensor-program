@@ -189,26 +189,11 @@ docker compose up -d --force-recreate
 
 ## 4. 문서 (`docs/`)
 
-**web_db (운영 중)**
+파일 이름 앞에 프로그램 이름을 붙였다. 이름이 없는 문서는 여러 프로그램이 함께 쓰는 이론·절차다.
 
-| 문서                                                            | 내용                                     |
-| --------------------------------------------------------------- | ---------------------------------------- |
-| [웹-기능상세.md](docs/웹-기능상세.md)                           | 웹 기능·API·데이터 위치                  |
-| [web_db-구성과-데이터흐름.md](docs/web_db-구성과-데이터흐름.md) | 웹 파일 구성과 데이터 흐름               |
-| [web_db-DB명세서.md](docs/web_db-DB명세서.md)                   | SQLite 표 설명                           |
-| [웹-DB-화면역할.md](docs/웹-DB-화면역할.md)                     | 화면별 역할                              |
-| [웹-프로그램-기능대조.md](docs/웹-프로그램-기능대조.md)         | 웹과 데스크톱 프로그램 기능 대조         |
-| [web_db-반영-점검.md](docs/web_db-반영-점검.md)                 | 프로그램 기능 중 웹에 아직 반영 안 된 것 |
-| [단위환산.md](docs/단위환산.md)                                 | 진동 단위 환산                           |
-| [센서-현황-작업.md](docs/센서-현황-작업.md)                     | 센서 현황 화면 피드백·작업 목록          |
-| [운영-배포-절차.md](docs/운영-배포-절차.md)                     | 운영 서버에 올리는 순서                  |
-
-**web_ultrasonic (초음파 전용)**
-
-| 문서                                                          | 내용                                                |
-| ------------------------------------------------------------- | --------------------------------------------------- |
-| [web_ultrasonic-화면정리.md](docs/web_ultrasonic-화면정리.md) | 기능·화면·API 정리                                  |
-| [web_ultrasonic-DB명세서.md](docs/web_ultrasonic-DB명세서.md) | SQLite 표 14개 설명                                 |
-| [초음파-FFT-dBSPL-변환.md](docs/초음파-FFT-dBSPL-변환.md)     | FFT 크기 M → 추정 dB SPL 변환 과정·보정·통계 주의점 |
-
-|
+| 프로그램 | 문서 |
+| --- | --- |
+| web_db | [구성과 데이터흐름](docs/web_db-구성과-데이터흐름.md) · [기능상세](docs/web_db-기능상세.md) · [화면정리](docs/web_db-화면정리.md) · [DB명세서](docs/web_db-DB명세서.md) · [프로그램 반영현황](docs/web_db-프로그램-반영현황.md) |
+| web_ultrasonic | [구성과 데이터흐름](docs/web_ultrasonic-구성과-데이터흐름.md) · [기능상세](docs/web_ultrasonic-기능상세.md) · [화면정리](docs/web_ultrasonic-화면정리.md) · [DB명세서](docs/web_ultrasonic-DB명세서.md) |
+| ai_server | [구성과 API](docs/ai_server-구성과-API.md) |
+| 공통 | [단위환산](docs/단위환산.md) · [초음파 FFT → dB SPL 변환](docs/초음파-FFT-dBSPL-변환.md) · [운영 배포 절차](docs/운영-배포-절차.md) |

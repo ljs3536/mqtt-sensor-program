@@ -1,8 +1,10 @@
 # web_ultrasonic DB 명세서
 
-기준일: 2026-12-02
+`web_ultrasonic`(초음파 전용 웹 서버)의 SQLite 데이터베이스 구조, 테이블·열·인덱스, 저장 규칙을 정리한 문서다. 같은 묶음의 다른 문서:
 
-`web_ultrasonic`(초음파 전용 웹 서버)의 SQLite 데이터베이스 구조, 테이블·열·인덱스, 저장 규칙을 정리한 문서다. 화면과 기능은 `docs/web_ultrasonic-화면정리.md`에 정리했다.
+- [web_ultrasonic-구성과-데이터흐름.md](web_ultrasonic-구성과-데이터흐름.md) — 실행, 코드 구성, 스레드, 데이터 흐름, API
+- [web_ultrasonic-화면정리.md](web_ultrasonic-화면정리.md) — 화면
+- [web_ultrasonic-기능상세.md](web_ultrasonic-기능상세.md) — MODE 명령, dB 환산, 학습·임계치, 자동 추론, 상태 판정, 통계 규칙
 
 테이블은 14개이고 네 묶음으로 나뉜다.
 
@@ -88,13 +90,12 @@ erDiagram
 | `display_name` | `TEXT` | `NOT NULL DEFAULT ''` | 표시 이름. 빈 문자열이면 미등록 MAC |
 | `location` | `TEXT` | `NOT NULL DEFAULT ''` | 설치 위치(최대 100자) |
 | `visible` | `INTEGER` | `NOT NULL DEFAULT 1` | 화면 표시(`1` 보임 / `0` 센서 현황·진단모델·통계 목록에서 숨김. 수신·자동 추론은 계속) |
-| `kind_view` | `TEXT` | `NOT NULL DEFAULT ''` | 예전 `web_db` 호환 열(쓰지 않음) |
 | `active_model_id` | `INTEGER` | `NULL` 허용 | 실시간 자동 추론 모델. `NULL` = 기본 모델, `0` = 추론 끄기, 양수 = 그 센서의 `ai_model.id`(모델을 지우면 `NULL`로 돌아감) |
 | `created_at` | `TEXT` | `NOT NULL` | 처음 등록·수신 시각 |
 | `updated_at` | `TEXT` | `NOT NULL` | 마지막 수정·수신 시각 |
 | `last_gw` | `TEXT` | `NOT NULL DEFAULT ''` | 마지막 게이트웨이 MAC(`gwMacAddr`) |
 | `last_battery` | `TEXT` | `NOT NULL DEFAULT ''` | 마지막 배터리 값(`batteryRmin` 원본 그대로) |
-| `last_sensor` | `TEXT` | `NOT NULL DEFAULT ''` | 마지막 센서 종류(새 수신은 `'ULTRASONIC'`, 이름만 등록하면 `''`. 예전 DB는 `PIEZO`·`ADXL`이 남아 있을 수 있음) |
+| `last_sensor` | `TEXT` | `NOT NULL DEFAULT ''` | 마지막 센서 종류(`'ULTRASONIC'`, 이름만 등록하고 아직 안 받았으면 `''`) |
 | `last_at` | `TEXT` | `NOT NULL DEFAULT ''` | 마지막 수신 시각 |
 
 **목록에 나오는 조건과 자동 추론 조건은 다르다**
@@ -118,20 +119,19 @@ erDiagram
 | `mac` | `TEXT` | `NOT NULL` | 센서 MAC (`dvicMacAddr`) |
 | `received_at` | `TEXT` | `NOT NULL` | 서버 수신 시각(밀리초) |
 | `gw_mac` | `TEXT` | `NOT NULL DEFAULT ''` | 게이트웨이 MAC |
-| `sensor_type` | `TEXT` | `NOT NULL` | 새 행은 `'ULTRASONIC'`. 조회는 늘 `sensor_type = 'ULTRASONIC'`으로 거른다(예전 DB의 진동 행 제외) |
-| `axis` | `TEXT` | `NOT NULL` | 새 행은 `'H'` |
+| `sensor_type` | `TEXT` | `NOT NULL` | `'ULTRASONIC'` |
+| `axis` | `TEXT` | `NOT NULL` | `'H'` |
 | `seq`, `tick`, `battery` | `TEXT` | `NOT NULL DEFAULT ''` | 패킷 순번, 센서 tick, 배터리(`batteryRmin`) |
-| `sample_rate` | `REAL` | `NULL` | 진동 호환 열(초음파는 `NULL`) |
+| `sample_rate` | `REAL` | `NULL` | 쓰지 않음(`NULL`) |
 | `sample_count` | `INTEGER` | `NULL` | FFT bin 수(초음파는 `320`) |
 | `payload_bytes` | `INTEGER` | `NULL` | 받은 MQTT JSON 크기(바이트) |
 | `sensor_data_hex` | `TEXT` | `NOT NULL` | H 프레임 원본 HEX(FFT 크기 M 320점 포함) |
 | `min_khz`, `interval_hz` | `REAL` | `NULL` | 헤더의 시작 주파수(kHz, 25), 간격(Hz, 200) |
 | `freq_start_khz`, `freq_end_khz` | `REAL` | `NULL` | 첫·마지막 bin 주파수(25.0 / 88.8 kHz) |
-| `set_key` | `TEXT` | `NOT NULL` | `'H\|{mac}\|{received_at}'`(예전 스키마의 NOT NULL 칸 채움) |
-| `set_no` | `INTEGER` | `NULL` | 진동 호환 열(초음파는 `NULL`) |
-| `source` | `TEXT` | `NOT NULL DEFAULT ''` | 데이터 출처(`''` = 실시간 수신). 예전 DB 호환 열 |
+| `set_key` | `TEXT` | `NOT NULL` | `'H\|{mac}\|{received_at}'` |
+| `set_no` | `INTEGER` | `NULL` | 쓰지 않음(`NULL`) |
+| `source` | `TEXT` | `NOT NULL DEFAULT ''` | `''`(실시간 수신) |
 
-- **예전 DB:** `decoded_samples` 열(NOT NULL)이 있으면 빈 문자열로 채워 넣는다.
 - **인덱스:** `idx_packet_mac_time (mac, received_at)`, `idx_packet_mac_type_time (mac, sensor_type, received_at)`
 
 ---
@@ -164,9 +164,7 @@ erDiagram
 | `mqtt` | `{"host", "port", "topic", "qos", "csv", "auto"}` | 없음 | 수신 모니터의 마지막 연결. `auto=true`면 서버를 다시 켤 때 자동으로 다시 연결 |
 | `ultrasonic_db` | `{"offset_db": 63.4, "corrections": [[kHz, dB], ...]}` | 63.4 + Knowles NM 13점 | 추정 dB SPL 기준 상수와 주파수 보정(kHz 순, 직선 보간). 바뀌면 통계 전체 재집계 |
 | `auto_infer` | `{"enabled": true}` | `true` | 실시간 자동 추론 전체 ON/OFF |
-| `ultra_collect_pending` | `{MAC: {"since", "packets", "source", "payload"}}` | `{}` | 수집(MODE 1) retain 자동 삭제 대기(2026-12-03). 그 MAC 데이터 2건을 받으면 retain을 지우고 항목을 뺀다. MODE 0·retain 삭제 시 해제 |
-
-예전 web_db DB에는 다른 키(통계 기준 등)가 남아 있을 수 있다. 읽지 않을 뿐 지우지 않는다.
+| `ultra_collect_pending` | `{MAC: {"since", "packets", "source", "payload"}}` | `{}` | 수집(MODE 1) retain 자동 삭제 대기. 그 MAC 데이터 2건을 받으면 retain을 지우고 항목을 뺀다. MODE 0·retain 삭제 시 해제 |
 
 ---
 
@@ -181,16 +179,16 @@ erDiagram
 | `mac` | `TEXT` | `NOT NULL` | 대상 센서 MAC. 기본 모델은 `'*'` |
 | `model_type` | `TEXT` | `NOT NULL DEFAULT 'CNN'` | 모델 종류 |
 | `file_key` | `TEXT` | `NOT NULL DEFAULT ''` | 파일 접두사. 기본 모델 `'default'`, 학습 모델 `'model_{id}'` |
-| `params` | `TEXT` | `NOT NULL DEFAULT '{}'` | 학습값 JSON(`{"model_type":"CNN","lr":5e-5,"support":5,"query":8,"filters":20,"epochs":20}`). 2026-12-10부터 학습이 끝나면 `train_count`·`val_count`(학습/검증 건수), `auto_threshold`(자동 계산 임계치), `threshold_basis`(`validation` 또는 예전 AI 서버면 `train_max`)를 더한다 |
+| `params` | `TEXT` | `NOT NULL DEFAULT '{}'` | 학습값 JSON(`{"model_type":"CNN","lr":5e-5,"support":5,"query":8,"filters":20,"epochs":20}`). 학습이 끝나면 `train_count`·`val_count`(학습/검증 건수), `auto_threshold`(자동 계산 임계치), `threshold_basis`(`validation`)를 더한다 |
 | `sample_count` | `INTEGER` | `NOT NULL DEFAULT 0` | 학습 데이터 수(최대 500, 기본 모델은 0) |
-| `score_min`, `score_max`, `score_mean` | `REAL` | `NULL` | 검증 데이터 점수 최소·최대·평균(2026-12-10 전에 만든 모델은 학습 데이터 점수) |
-| `threshold` | `REAL` | `NULL` | 이상 판정 임계치(`score >= threshold` → 이상). 기본 모델은 처음 `0.01`, 학습 모델은 처음 AI 서버가 검증 점수로 계산한 값(`max(검증 최댓값×1.3, 평균+6σ)`, 예전 모델은 `score_max`). 바꾸면 다음 추론부터 |
-| `status` | `TEXT` | `NOT NULL DEFAULT 'training'` | `'training'` / `'ready'` / `'failed'` / `'canceled'`(사용자가 학습 중지, 2026-12-04). 서버 시작 때 남아 있는 `'training'`은 `'failed'`(error '서버 재시작으로 학습이 중단됨')로 바꾼다 |
+| `score_min`, `score_max`, `score_mean` | `REAL` | `NULL` | 검증 데이터 점수 최소·최대·평균 |
+| `threshold` | `REAL` | `NULL` | 이상 판정 임계치(`score >= threshold` → 이상). 기본 모델은 처음 `0.01`, 학습 모델은 처음 AI 서버가 검증 점수로 계산한 값(`max(검증 최댓값×1.3, 평균+6σ, 99.9% 지점×1.3)`, [기능상세 3.2](web_ultrasonic-기능상세.md)). 바꾸면 다음 추론부터 |
+| `status` | `TEXT` | `NOT NULL DEFAULT 'training'` | `'training'` / `'ready'` / `'failed'` / `'canceled'`(사용자가 학습 중지). 서버 시작 때 남아 있는 `'training'`은 `'failed'`(error '서버 재시작으로 학습이 중단됨')로 바꾼다 |
 | `error` | `TEXT` | `NOT NULL DEFAULT ''` | 학습 실패 이유(최대 500자) |
 | `created_at` | `TEXT` | `NOT NULL` | 생성 시작 시각 |
 | `trained_at` | `TEXT` | `NULL` | 학습 완료 시각 |
-| `train_scores` | `TEXT` | `NOT NULL DEFAULT ''` | 학습 때 AI 서버가 준 점수 목록(JSON 배열, 최대 2,000개, 소수 6자리). 설정 > 진단모델의 분포 그래프용. 기본 모델·이 열이 생기기 전 모델은 빈 값 |
-| `train_seconds` | `REAL` | | 학습에 실제로 걸린 시간(초). 예상 시간 보정에 쓴다(2026-12-04) |
+| `train_scores` | `TEXT` | `NOT NULL DEFAULT ''` | AI 서버가 준 검증 점수 목록(JSON 배열, 최대 2,000개, 소수 6자리). 설정 > 진단모델의 분포 그래프용. 기본 모델은 빈 값 |
+| `train_seconds` | `REAL` | | 학습에 실제로 걸린 시간(초). 예상 시간 보정에 쓴다 |
 | `train_estimate` | `REAL` | | 학습을 시작할 때 계산한 예상 시간(초, 보정 포함) |
 
 **공용 기본 모델(`default`)**
@@ -309,7 +307,7 @@ erDiagram
   - MQTT 수신이 꺼져 있으면(`offline`) 기록하지 않는다(서버를 껐다 켤 때 가짜 변화 방지).
   - `'ok' ↔ 'good'` 전환(추론 결과 유무만 바뀜)은 남기지 않는다.
   - `changed_at`이 **180일**보다 오래된 행은 기록할 때 지운다.
-  - 미확인 알림 배지는 `acked_at = '' AND state IN ('alarm','lost','warn','late')` 건수다. `warn`은 예전 web_db 이력 호환이다.
+  - 미확인 알림 배지는 `acked_at = ''`인 위험·미수신·지연 건수다.
 
 ---
 
@@ -324,9 +322,9 @@ erDiagram
 | `packet_count` | `INTEGER` | `NOT NULL` | 그 시간의 패킷 수(가중 평균의 가중치) |
 | `peak_db`, `peak_db_max` | `REAL` | `NOT NULL` | **주 지표.** 패킷별 최대 피크 dB의 Leq(에너지 평균), 그 시간의 절대 최대 |
 | `peak_khz` | `REAL` | `NOT NULL` | `peak_db_max`가 나온 주파수(kHz) |
-| `peak_hist` | `TEXT` | `NOT NULL DEFAULT ''` | 피크 dB 0.5 dB 칸 히스토그램 JSON(`{"칸 번호": 개수}`, 값 = 칸 번호 × 0.5). L10·L90 계산용. 2026-12-04 추가 |
-| `floor_db` | `REAL` | `NULL` | **주 지표.** 바닥 잡음 dB의 Leq. 패킷마다 보정 전 값(20·log10 M + 기준 상수)의 중앙값. 2026-12-04 추가 |
-| `prominence_db` | `REAL` | `NULL` | 피크 돌출 dB(피크 bin 보정 전 값 − 바닥 잡음)의 산술 평균. 2026-12-04 추가 |
+| `peak_hist` | `TEXT` | `NOT NULL DEFAULT ''` | 피크 dB 0.5 dB 칸 히스토그램 JSON(`{"칸 번호": 개수}`, 값 = 칸 번호 × 0.5). L10·L90 계산용 |
+| `floor_db` | `REAL` | `NULL` | **주 지표.** 바닥 잡음 dB의 Leq. 패킷마다 보정 전 값(20·log10 M + 기준 상수)의 중앙값 |
+| `prominence_db` | `REAL` | `NULL` | 피크 돌출 dB(피크 bin 보정 전 값 − 바닥 잡음)의 산술 평균 |
 | `overall_db`, `overall_db_max` | `REAL` | `NOT NULL` | 참고. 전체 대역(25.0~88.8 kHz) 합산 dB의 Leq·최대. 합산 = 10·log10(Σ 10^(dB/10)) |
 | `band_low_db` | `REAL` | `NULL` | 참고. 25~35 kHz 합산 dB의 Leq |
 | `band_mid_db` | `REAL` | `NULL` | 참고. 35~50 kHz 합산 dB의 Leq |
@@ -339,7 +337,7 @@ erDiagram
 - **인덱스:** `idx_ultra_stat_hour (hour)`, `idx_ultra_stat_mac_hour (mac, hour)`
 - **같은 시간에 새 패킷이 오면:** dB 지표는 패킷 수 가중 Leq로, `prominence_db`는 산술 평균으로 합치고, 최대값은 큰 쪽, 히스토그램은 칸끼리 더한다.
 - **ΔdB는 저장하지 않는다.** 조회 때 `app_setting 'ultra_stat_baseline'`(`{"days": 7, "starts": {MAC: 시작 시각}}`)의 기준 기간 행을 묶어 뺀다.
-- 계산 방법과 개편 이유: [초음파-FFT-dBSPL-변환.md](초음파-FFT-dBSPL-변환.md) 6장
+- 계산 방법: [초음파-FFT-dBSPL-변환.md](초음파-FFT-dBSPL-변환.md) 6장
 
 ### 3.13 `ultra_stat_cursor` · `ultra_stat_meta` — 통계 읽기 위치와 메타
 
@@ -392,31 +390,11 @@ erDiagram
 
 ---
 
-## 6. 스키마 생성·마이그레이션
+## 6. 서버 시작 때 DB 준비
 
-서버가 시작될 때 순서대로 한다.
-
-1. **`Store._migrate()`**
-   - 14개 테이블과 인덱스를 `CREATE TABLE/INDEX IF NOT EXISTS`로 만든다.
-   - 예전 DB에 없을 수 있는 열을 기본값과 함께 더한다(`ALTER TABLE … ADD COLUMN`).
-
-     | 테이블 | 더하는 열 |
-     | --- | --- |
-     | `floor_plan` | `sort_order` |
-     | `site_state_history` | `acked_at` |
-     | `device` | `location`, `visible`, `kind_view`, `active_model_id` |
-     | `packet` | `source` |
-     | `ai_infer` | `source`(기존 행은 `'auto'`) |
-     | `ai_model` | `train_scores`, `train_seconds`, `train_estimate` |
-
-   - `packet.decoded_samples` 열이 있는 예전 DB인지 기억해 두고, 저장할 때 빈 문자열을 넣는다.
-   - 열을 더한 뒤 `idx_packet_mac_type_time`, `idx_ai_infer_packet_source`를 만든다.
-   - MAC이 빈 `device` 행을 지운다.
-2. **`ModelService.__init__()`**
-   - `ai_model`·`ai_model_packet`·`ai_infer`를 같은 정의로 한 번 더 확인한다(`_ensure_tables`).
+1. **`Store._migrate()`:** 14개 테이블과 인덱스를 `CREATE TABLE/INDEX IF NOT EXISTS`로 만든다. 표 정의는 `store.py` 한 곳에만 있다.
+   기존 DB를 그대로 열 때는 `_upgrade_existing`이 빠진 열을 기본값으로 더하고, `packet.decoded_samples`(NOT NULL, 쓰지 않음)가 남아 있으면 새 줄에 빈 글자를 넣는다. MAC이 빈 `device` 줄은 지운다.
+2. **`ModelService.__init__()`:**
    - 학습 도중 서버가 꺼져 남은 `status = 'training'` 행을 `'failed'`로 정리한다(`_fail_orphan_training`).
-   - **표 정의를 바꿀 때는 `store.py`와 `model_service.py`를 함께 고친다.**
    - 기본 모델 파일 복사(Docker 첫 실행)와 기본 모델 행 등록을 한다.
 3. **`UltraStatsService.start_hourly_scheduler()`:** 집계 안 된 패킷이 있거나 보정 해시가 다르면 백그라운드에서 집계한다.
-
-**예전 web_db DB 호환:** 파일을 그대로 열 수 있다. 진동 통계 표와 열은 지우지 않고 읽지 않을 뿐이다. 진동 패킷 행은 모든 조회에서 `sensor_type = 'ULTRASONIC'` 조건으로 빠진다.
