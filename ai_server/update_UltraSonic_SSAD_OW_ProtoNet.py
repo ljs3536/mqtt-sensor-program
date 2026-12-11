@@ -55,6 +55,31 @@ def parse_signal_text(text: str) -> np.ndarray:
     return np.asarray([float(p) for p in parts], dtype=np.float32)
 
 
+# 2026-12-10 기준값(임계치) 산출 변경 (ai_server_ultrasonic, LDMS와 같은 방식)
+# 예전에는 학습에 쓴 데이터의 점수 최댓값(max)을 돌려주고 부르는 쪽이 그것을 임계치로 썼다. 학습에 쓴 데이터라 점수가
+# 작게 나와 처음 보는 정상 데이터도 이상으로 판정했다. 그래서 검증용을 먼저 떼어 두고(학습에 쓰지 않음) 그 점수로 정한다.
+# 최소 5건(학습 3 + 검증 2): 학습용이 2건이면 반복 복사 학습에서 NaN 이 나는 경우가 있었다(ai_server_ultrasonic 시험).
+MIN_SAMPLES = 5
+MIN_VAL = 4
+MAX_VAL = 50
+SPLIT_SEED = 42
+
+
+def split_train_val(signals):
+    """검증 max(4, 20%)건(최대 50건)과 학습 나머지로 나눈다. 학습용이 절반 이상 남도록 검증 건수를 줄인다(검증 최소 1, 학습 최소 2).
+    예: 5건 → 3/2, 10건 → 6/4, 100건 → 80/20. 시드 고정으로 같은 데이터면 항상 같게 나뉜다."""
+    n = len(signals)
+    n_val = max(1, min(MAX_VAL, max(MIN_VAL, int(round(n * 0.2))), n // 2, n - 2))
+    order = np.random.RandomState(SPLIT_SEED).permutation(n)
+    return signals[order[n_val:]], signals[order[:n_val]]
+
+
+def calc_threshold(val_scores):
+    """검증 점수로 기준값: max(99.9% 지점 × 1.3, 최댓값 × 1.3, 평균 + 6 × 표준편차)."""
+    arr = np.asarray(val_scores, dtype=np.float64)
+    return float(max(np.percentile(arr, 99.9) * 1.3, np.max(arr) * 1.3, np.mean(arr) + 6.0 * np.std(arr)))
+
+
 class BaseTrainer(pl.LightningModule):
     def __init__(self, n_filters, n_support, n_query, n, m, lr, normal_signals):
         super().__init__()
@@ -113,52 +138,60 @@ def main():
             ckpt_path = os.path.join(save_url, f'{location}.ckpt')
             proto_path = os.path.join(save_url, f'{location}_prototype.npy')
 
-            normal_signals = np.asarray([parse_signal_text(x) for x in sensor_data_list], dtype=np.float32)
-            
+            raw_signals = np.asarray([parse_signal_text(x) for x in sensor_data_list], dtype=np.float32)
+            if len(raw_signals) < MIN_SAMPLES:
+                raise ValueError(f'기준값을 정하려면 정상 데이터가 최소 {MIN_SAMPLES}건 필요합니다. (현재 {len(raw_signals)}건)')
+
+            # 반복 복사(np.tile) 전에 원본에서 검증용을 먼저 떼어 둔다(복사 후 나누면 학습·검증에 같은 데이터가 섞임).
+            train_signals, val_signals = split_train_val(raw_signals)
+
             n_support = 5
             n_query = 8
             required_samples = n_support + n_query
-            if len(normal_signals) < required_samples:
-                repeat_count = (required_samples // len(normal_signals)) + 1
-                normal_signals = np.tile(normal_signals, (repeat_count, 1))
+            fit_signals = train_signals
+            if len(fit_signals) < required_samples:
+                repeat_count = (required_samples // len(fit_signals)) + 1
+                fit_signals = np.tile(fit_signals, (repeat_count, 1))
 
-            # 1. 모델 학습
-            model = BaseTrainer(n_filters=20, n_support=n_support, n_query=n_query, n=7, m=6, lr=5.0e-05, normal_signals=normal_signals)
+            # 1. 모델 학습 (학습용 데이터만 사용)
+            model = BaseTrainer(n_filters=20, n_support=n_support, n_query=n_query, n=7, m=6, lr=5.0e-05, normal_signals=fit_signals)
             trainer = pl.Trainer(logger=False, max_epochs=20, accelerator='cpu', devices=1, deterministic=True, enable_checkpointing=False, enable_progress_bar=False, enable_model_summary=False)
             trainer.fit(model)
 
-            # 2. 모델 평가 및 Score 추출 (기존 test_train 스크립트 병합)
+            # 2. 학습용 원본으로 prototype, 검증용으로 점수 계산
             model.eval()
             with torch.no_grad():
-                x = torch.from_numpy(normal_signals).float()
-                emb = model.model(x)
-                prototype = emb.mean(0).detach().cpu()
-                
+                train_emb = model.model(torch.from_numpy(train_signals).float())
+                prototype = train_emb.mean(0).detach().cpu()
                 if prototype.ndim == 1:
                     prototype = prototype.unsqueeze(0)
-                
-                # 거리(Score) 계산
-                dist = torch.norm(emb.cpu() - prototype, dim=1)
-                scores = dist.numpy().tolist()
+                val_emb = model.model(torch.from_numpy(val_signals).float())
+                val_scores = torch.norm(val_emb.cpu() - prototype, dim=1).numpy().astype(np.float64)
 
-            valid_scores = [float(s) for s in scores if not (math.isnan(s) or math.isinf(s))]
-            if not valid_scores:
-                valid_scores = [0.0]
+            if not np.isfinite(val_scores).all() or not np.isfinite(prototype.numpy()).all():
+                raise ValueError('검증 점수나 prototype에 유효하지 않은 값(NaN/Inf)이 있어 모델을 저장하지 않습니다')
+            threshold = calc_threshold(val_scores)
 
+            # 검증에 쓴 모델을 그대로 저장한다(다시 학습하면 점수 크기가 달라져 기준값과 맞지 않음).
             torch.save({'state_dict': model.state_dict(), 'n_filters': 20, 'location': location}, ckpt_path)
             np.save(proto_path, prototype.numpy())
 
-            # 3. 자바로 결과 리턴 (원본 scores 대신 valid_scores 사용)
+            # 3. 결과 리턴. scores·min·max·mean은 검증 점수 기준이고, 판정 기준값은 threshold로 준다(max 대신 threshold 사용).
+            scores = [float(v) for v in val_scores]
             result = {
                 'ok': True,
                 'location': location,
-                'count': len(valid_scores),
-                'scores': valid_scores,
-                'min': float(np.min(valid_scores)),
-                'max': float(np.max(valid_scores)),
-                'mean': float(np.mean(valid_scores))
+                'count': len(scores),
+                'trainCount': int(len(train_signals)),
+                'valCount': int(len(val_signals)),
+                'scores': scores,
+                'min': float(np.min(val_scores)),
+                'max': float(np.max(val_scores)),
+                'mean': float(np.mean(val_scores)),
+                'std': float(np.std(val_scores)),
+                'threshold': threshold,
             }
-            
+
             print(json.dumps(result, ensure_ascii=False))
             sys.stdout.flush()
 

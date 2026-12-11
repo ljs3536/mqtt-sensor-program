@@ -351,25 +351,22 @@ def score_ae(payload, signal):
 
 
 def load_hoko(payload):
-    from .model_vibe_hoko import HokoAnomaly
+    from .model_vibe_hoko import VERSION, HokoAnomaly
 
-    proto_path = payload.get("protoPath")
-    if not proto_path or not os.path.exists(proto_path):
-        raise FileNotFoundError("HOKO prototype 파일이 없습니다.")
     bundle = torch.load(payload["modelPath"], map_location="cpu")
-    state_dict = bundle["state_dict"] if isinstance(bundle, dict) and "state_dict" in bundle else bundle
+    if not isinstance(bundle, dict) or bundle.get("hokoVersion") != VERSION:
+        raise ValueError("예전 방식으로 학습된 HOKO 모델입니다. HOKO 모델을 다시 학습해 주세요.")
     model = HokoAnomaly()
-    model.load_state_dict(state_dict)
+    model.load_state_dict(bundle["state_dict"])
     model.eval()
-    prototype = torch.from_numpy(np.load(proto_path).astype(np.float32)).float()
-    return model, prototype
+    return model
 
 
-def hoko_distance(model, prototype, signal):
-    signal = standardize_signal(signal)
+def hoko_distance(model, signal):
+    # 행별 표준화를 하지 않는다. 학습 때 정한 스케일·정상 분포(ckpt 안)로 점수를 낸다.
     with torch.no_grad():
-        wave = torch.from_numpy(signal[None, :]).float()
-        return float(model.score(wave, prototype).item())
+        wave = torch.from_numpy(np.asarray(signal, dtype=np.float32)[None, :])
+        return float(model.score(model.envelopes(wave)).item())
 
 
 def main():
@@ -398,8 +395,8 @@ def main():
                 model, prototype, fft_window = load_cnn(payload)
                 scored = [(cnn_distance(model, prototype, signal, fft_window), axis, signal) for axis, signal in items]
             elif model_type == "HOKO":
-                model, prototype = load_hoko(payload)
-                scored = [(hoko_distance(model, prototype, signal), axis, signal) for axis, signal in items]
+                model = load_hoko(payload)
+                scored = [(hoko_distance(model, signal), axis, signal) for axis, signal in items]
             else:
                 model, fft_window = load_ae(payload)
                 scored = [(ae_distance(model, signal, fft_window), axis, signal) for axis, signal in items]

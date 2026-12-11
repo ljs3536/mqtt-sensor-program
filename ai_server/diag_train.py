@@ -181,37 +181,58 @@ def train_cnn(signals, payload, ckpt_path, proto_path):
     return threshold, mean_dist, std_dist, proto_path
 
 
-def train_hoko(signals, payload, ckpt_path, proto_path):
-    from .model_vibe_hoko import HokoAnomaly
+# HOKO 기준값은 학습에 쓰지 않은 검증 데이터 점수로 정한다(초음파 기준값과 같은 방식).
+HOKO_MIN_SAMPLES = 3
+HOKO_SPLIT_SEED = 42
 
-    signals = standardize_rows(signals)
+
+def split_train_val(count):
+    n_val = max(1, min(50, max(4, int(round(count * 0.2))), count // 2, count - 2))
+    order = np.random.RandomState(HOKO_SPLIT_SEED).permutation(count)
+    return order[n_val:], order[:n_val]
+
+
+def train_hoko(signals, payload, ckpt_path, proto_path):
+    from .model_vibe_hoko import VERSION, HokoAnomaly
+
+    # 행별 표준화를 하지 않는다(진폭 변화도 이상으로 잡기 위해). 스케일은 학습 데이터로 한 번 정해 ckpt 에 저장한다.
+    if len(signals) < HOKO_MIN_SAMPLES:
+        raise ValueError("HOKO 기준값을 정하려면 정상 데이터가 최소 %d건 필요합니다. (현재 %d건)" % (HOKO_MIN_SAMPLES, len(signals)))
     epochs = int(payload.get("epochs", 20))
     lr = float(payload.get("learningRate", 1e-4))
     batch_size = max(1, min(int(payload.get("batchSize") or 4), len(signals)))
+    torch.manual_seed(HOKO_SPLIT_SEED)
     model = HokoAnomaly()
+    with torch.no_grad():
+        envelopes = torch.cat([model.envelopes(torch.from_numpy(signals[start:start + 16]))
+                               for start in range(0, len(signals), 16)])
+    train_idx, val_idx = split_train_val(len(signals))
+    train_env = envelopes[torch.from_numpy(train_idx)]
+    val_env = envelopes[torch.from_numpy(val_idx)]
+    model.scale.fill_(float(train_env.square().mean(dim=(1, 2)).sqrt().median().clamp_min(1e-6)))
+
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr)
-    data = torch.from_numpy(signals).float()
     model.train()
     for _epoch in range(max(1, epochs)):
-        order = torch.randperm(len(data))
-        for start in range(0, len(data), batch_size):
-            batch = data[order[start:start + batch_size]]
+        order = torch.randperm(len(train_env))
+        for start in range(0, len(train_env), batch_size):
             optimizer.zero_grad()
-            loss = model.forecast_loss(batch)
+            loss = model.forecast_loss(train_env[order[start:start + batch_size]])
             loss.backward()
             optimizer.step()
     model.eval()
-    reps = []
     with torch.no_grad():
-        for start in range(0, len(data), batch_size):
-            reps.append(model.representation(data[start:start + batch_size]))
-        emb = torch.cat(reps, dim=0)
-        prototype = emb.mean(0, keepdim=True)
-        dist = torch.norm(emb - prototype, dim=1).numpy()
-    threshold, mean_dist, std_dist = threshold_from_scores(dist.tolist())
-    torch.save({"state_dict": model.state_dict(), "modelType": "HOKO"}, ckpt_path)
-    np.save(proto_path, prototype.detach().cpu().numpy())
-    return threshold, mean_dist, std_dist, proto_path
+        base = torch.cat([model.representation(train_env[start:start + 16]) for start in range(0, len(train_env), 16)])
+        model.base_mean.copy_(base.mean(0))
+        model.base_std.copy_(base.std(0, unbiased=False) + 1e-6)
+        val_scores = torch.cat([model.score(val_env[start:start + 16]) for start in range(0, len(val_env), 16)]).numpy()
+    if not np.all(np.isfinite(val_scores)):
+        raise ValueError("HOKO 검증 점수에 NaN/Inf 가 있습니다. 학습 데이터를 확인해 주세요.")
+    threshold = float(max(np.percentile(val_scores, 99.9) * 1.3, np.max(val_scores) * 1.3,
+                          np.mean(val_scores) + 6.0 * np.std(val_scores)))
+    torch.save({"state_dict": model.state_dict(), "modelType": "HOKO", "hokoVersion": VERSION}, ckpt_path)
+    np.save(proto_path, model.base_mean.detach().cpu().numpy())
+    return threshold, float(np.mean(val_scores)), float(np.std(val_scores)), proto_path
 
 
 def main():
