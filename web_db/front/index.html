@@ -10,7 +10,7 @@
         document.documentElement.setAttribute("data-theme", theme);
       })();
     </script>
-    <link rel="stylesheet" href="/static/style.css?v=34" />
+    <link rel="stylesheet" href="/static/style.css?v=35" />
     <link rel="stylesheet" href="/static/theme.css?v=16" />
   </head>
   <body>
@@ -109,10 +109,11 @@
               <select id="sensor">
                 <option>ADXL</option>
                 <option>PIEZO</option>
+                <option value="ULTRASONIC">초음파</option>
               </select>
             </label>
-            <label>주기(s)<input id="period" value="1" /></label>
-            <div class="fsn-field">
+            <label class="vib-only">주기(s)<input id="period" value="1" /></label>
+            <div class="fsn-field vib-only">
               <label>Fs + N<select id="profile"></select></label>
               <!-- 직접 입력(2026-11-24): 관리자·개발자 시험용. 목록에 없는 Fs·N 조합을 보낸다. 값 검사는 서버(custom_profile). -->
               <label
@@ -128,7 +129,7 @@
                 <label>N<input id="customCount" inputmode="numeric" /></label>
               </div>
             </div>
-            <label
+            <label class="vib-only"
               >센서 타입
               <select id="sensorType">
                 <option value="0">0</option>
@@ -139,7 +140,7 @@
               </select>
               <span id="sensorTypeDesc" class="field-note">2: MEMS normal</span>
             </label>
-            <label
+            <label class="vib-only"
               >G Range
               <select id="gRange">
                 <option>2</option>
@@ -148,7 +149,29 @@
                 <option selected>16</option>
               </select>
             </label>
-            <label>게인<input id="piezoGain" value="30" disabled /></label>
+            <label class="vib-only">게인<input id="piezoGain" value="30" disabled /></label>
+            <!--
+              초음파 MODE 명령(2026-12-11 web_mqtt에서 합침, 수신기 V070 · 패킷 규격 '초음파 신규').
+              MODE 0 운영(주기 60초 이상) / 1 데이터 수집(COMMPATH 0 MQTT, 1 MQTT+시리얼).
+              MODE 2(시리얼 전용)는 규격상 "서버에서는 나오면 안 됨"이라 웹에 두지 않는다.
+              '설정 적용'으로 대상 MAC 1대에만 retain으로 보낸다. START·STOP은 숨긴다.
+            -->
+            <label class="ultra-only" hidden
+              >MODE
+              <select id="ultraMode">
+                <option value="0" selected>0 운영</option>
+                <option value="1">1 데이터 수집</option>
+              </select>
+            </label>
+            <label class="ultra-only" id="ultraCommField" hidden
+              >COMMPATH
+              <select id="ultraCommpath">
+                <option value="0" selected>0 MQTT</option>
+                <option value="1">1 MQTT + 시리얼</option>
+              </select>
+            </label>
+            <label class="ultra-only" hidden>주기(s)<input id="ultraPeriod" value="600" inputmode="numeric" /></label>
+            <p class="ultra-only field-note ultra-note" id="ultraNote" hidden>운영: 60초(1분) 이상 · Rev 2 센서 · 대상 MAC 1대</p>
           </div>
           <label class="cmd-target"
             >MAC 직접 입력
@@ -158,8 +181,8 @@
             />
           </label>
           <div class="cmd-actions">
-            <button type="button" class="go" id="start">START</button>
-            <button type="button" class="stop" id="stop">STOP</button>
+            <button type="button" class="go vib-only" id="start">START</button>
+            <button type="button" class="stop vib-only" id="stop">STOP</button>
             <button type="button" id="apply">설정 적용</button>
             <button type="button" class="secondary" id="query">
               현재 설정 조회
@@ -569,10 +592,10 @@
     <script src="/static/api.js?v=1"></script>
     <script src="/static/graph.js?v=18"></script>
     <script src="/static/filters.js?v=1"></script>
-    <script src="/static/monitor-draw.js?v=9"></script>
-    <script src="/static/monitor-api.js?v=12"></script>
-    <script src="/static/monitor-json.js?v=1"></script>
-    <script src="/static/monitor.js?v=25"></script>
+    <script src="/static/monitor-draw.js?v=10"></script>
+    <script src="/static/monitor-api.js?v=14"></script>
+    <script src="/static/monitor-json.js?v=3"></script>
+    <script src="/static/monitor.js?v=26"></script>
     <script src="/static/monitor-db.js?v=5"></script>
     <script src="/static/theme.js?v=4"></script>
   </body>

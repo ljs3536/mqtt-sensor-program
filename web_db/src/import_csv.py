@@ -77,12 +77,24 @@ def _item(row):
     sensor_hex = "".join(str(row.get("sensorData_hex") or "").split())
     count = row.get("numofsample") or None
     meta = None
+    # 수신기 V070 신규 프로토콜 점검(2026-12-11 web_mqtt에서 합침). 실시간 수신과 같은 규칙이다.
+    # CSV에 acqStatus 열이 있고 값이 있을 때만 신규 패킷으로 본다(예전 CSV는 열이 없거나 빈 칸).
+    # 점검에 걸린 줄(상태 오류·길이 불일치)은 실시간 수신도 DB에 넣지 않으므로 여기서도 건너뛴다.
+    new_protocol = False
+    if kind != "ULTRASONIC" and str(row.get("acqStatus") or "").strip():
+        new_protocol, warnings = mon.inspect_vibration_protocol({
+            "acqStatus": row.get("acqStatus"),
+            "numofsample": row.get("numofsample"),
+            "sensorData": sensor_hex,
+        })
+        if warnings:
+            raise ValueError("프로토콜 점검: " + "; ".join(warnings))
     if kind == "ULTRASONIC":
         samples, _freq, meta = mon.decode_ultrasonic_samples(sensor_hex)
         decoded = np.asarray(samples, dtype=np.float64)
         axis = "H"
     elif kind == "PIEZO":
-        decoded = mon.decode_piezo_samples(sensor_hex, count)
+        decoded = mon.decode_piezo_samples(sensor_hex, count, new_protocol=new_protocol)
         axis = str(row.get("axis") or "Z")
     elif kind.startswith("ADXL-"):
         decoded = mon.decode_vibration_samples(sensor_hex, count)

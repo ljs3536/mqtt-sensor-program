@@ -1,11 +1,19 @@
 """/api/monitor. 수신 연결, 최신 그래프, 센서 명령."""
 
 import json
+import re
 
 from fastapi import APIRouter, HTTPException
 
 from web_db.src import core as mon
-from web_db.src.monitor_service import _sensor_config, command_text, custom_profile, subscribe_qos
+from web_db.src.monitor_service import (
+    _sensor_config,
+    checked_sensor_type,
+    command_text,
+    custom_profile,
+    subscribe_qos,
+    ultrasonic_config,
+)
 from web_db.src.runtime import monitor
 
 router = APIRouter()
@@ -93,6 +101,9 @@ def _command_fields(body):
     돌려주는 것: (sensor, period, profile, g_range, piezo_gain). Fs+N 직접 입력이 잘못되면 ValueError.
     """
     sensor = str(body.get("sensor") or "ADXL").upper()
+    if sensor == "ULTRASONIC":
+        # 초음파(2026-12-11 web_mqtt에서 합침)는 Fs+N·G Range·게인을 쓰지 않는다. 명령은 ultrasonic_config가 만든다.
+        return sensor, None, None, None, None
     # 0도 올바른 주기다. 값이 아예 없을 때만 1을 쓴다(예전 `or 1`은 0을 1로 바꿨다).
     period = body.get("period")
     if period is None:
@@ -128,24 +139,48 @@ def _raw_payload(text):
 def monitor_command_preview(body: dict):
     """화면 칸 값으로 '설정 적용'이 보낼 JSON을 만들어 돌려준다(2026-11-27, 보내지 않음).
 
-    화면의 '보낼 JSON' 칸이 칸을 바꿀 때마다 부른다. 실제 전송과 같은 함수(_sensor_config)로 만들어
+    화면의 '보낼 JSON' 칸이 칸을 바꿀 때마다 부른다. 실제 전송과 같은 함수로 만들어
     화면 미리보기와 실제로 나가는 내용이 어긋나지 않는다.
-    - 센서 타입 0이면 {"COMMPATH":"0","SENSORTYPE":"0"}과 함께, '설정 적용'으로 누르면 STOP 3단계로 간다는 note.
-    - 칸 값이 잘못되면 400(이유).
+    - 진동(PIEZO·ADXL): _sensor_config. 수신기 V070처럼 센서 타입 0·종류 불일치는 400(이유).
+    - 초음파(2026-12-11 web_mqtt에서 합침): ultrasonic_config(MODE 0/1).
     """
     try:
         sensor, period, profile, g_range, piezo_gain = _command_fields(body)
-        payload = _sensor_config(sensor, period, profile, sensor_type=body.get("sensor_type"),
-                                 g_range=g_range, piezo_gain=piezo_gain)
+        if sensor == "ULTRASONIC":
+            payload = ultrasonic_config(body.get("ultra_mode"), body.get("ultra_commpath"), body.get("ultra_period"))
+            note = "초음파 MODE 명령 · 대상 MAC 1대만 · Rev 2 센서인지 확인"
+        else:
+            code = checked_sensor_type(sensor, body.get("sensor_type"))
+            payload = _sensor_config(sensor, period, profile, sensor_type=code,
+                                     g_range=g_range, piezo_gain=piezo_gain)
+            note = "collection(3/4): 장시간 측정으로 배터리 소모가 늘 수 있습니다" if code in ("3", "4") else ""
         text = command_text(payload)
     except Exception as exc:
         raise HTTPException(400, str(exc)) from exc
-    stopping = str(body.get("sensor_type") or "").strip() == "0"
-    return {
-        "payload": payload,
-        "bytes": len(text.encode("utf-8")) + 1,
-        "note": "센서 타입 0: '설정 적용'은 STOP 3단계(STOP → retain 삭제 → normal)로 보냅니다" if stopping else "",
-    }
+    return {"payload": payload, "bytes": len(text.encode("utf-8")) + 1, "note": note}
+
+
+_MAC_PLAIN = re.compile(r"[0-9A-Fa-f]{12}")
+_MAC_SEPARATED = re.compile(r"[0-9A-Fa-f]{2}([:-])[0-9A-Fa-f]{2}(?:\1[0-9A-Fa-f]{2}){4}")
+
+
+def _command_macs(values):
+    """명령 대상 MAC 목록을 정리한다(2026-12-11, 수신기 V070 _normalize_manual_mac과 같은 형식 규칙).
+
+    12자리 HEX나 AA:BB:CC:DD:EE:FF(- 도 됨)는 대문자 12자리로 바꾼다(토픽 S/{MAC}이 센서가 듣는 글자와 같게).
+    그 밖의 글자는 그대로 둔다. 센서가 보낸 MAC이 규격과 달라도(예: 11자리) 그 센서에게는 그 글자가 맞기 때문이다.
+    직접 입력 칸의 형식 검사는 화면(monitor-draw.js normalizeManualMac)이 보내기 전에 한다. 같은 MAC은 한 번만.
+    """
+    out = []
+    for item in values or []:
+        text = str(item).strip()
+        if not text:
+            continue
+        if _MAC_PLAIN.fullmatch(text) or _MAC_SEPARATED.fullmatch(text):
+            text = text.replace(":", "").replace("-", "").upper()
+        if text not in out:
+            out.append(text)
+    return out
 
 
 @router.post("/api/monitor/command")
@@ -158,7 +193,7 @@ def monitor_command(body: dict):
     SENSORTYPE 0이 들어 있어도 STOP 3단계로 바꾸지 않고 한 번만 보낸다(화면이 보내기 전에 경고한다).
     """
     action = str(body.get("action") or "")
-    macs = [str(item).strip() for item in body.get("macs") or [] if str(item).strip()]
+    macs = _command_macs(body.get("macs"))
     try:
         if action == "raw":
             payload = monitor.publish_config(macs, _raw_payload(body.get("raw")), "JSON 직접 전송")
@@ -168,9 +203,18 @@ def monitor_command(body: dict):
             if len(macs) != 1:
                 raise ValueError("현재 설정 조회는 센서 MAC 1개만 선택하세요")
             payload = monitor.publish_config(macs, {"CONFIG": "?"}, "현재 설정 조회", retain=False)
-        elif action == "stop" or (action == "apply" and str(body.get("sensor_type") or "").strip() == "0"):
-            # 수신기 V063: '설정 적용'에서 센서 타입 0을 고르면 STOP과 같은 절차를 밟는다.
-            # 수신기 V057 STOP: SENSORTYPE 0 → retain 삭제 → normal(종류가 PIEZO면 1, 아니면 2).
+        elif sensor == "ULTRASONIC":
+            # 초음파 MODE 명령(수신기 V070 _send_ultrasonic_retain, 2026-12-11 web_mqtt에서 합침).
+            # '설정 적용'으로만 보낸다. START·STOP(진동의 SENSORTYPE 절차)은 초음파에 없다.
+            # 대상은 MAC 1대만(V070과 같다. 다른 종류 센서에 MODE가 가지 않게).
+            if action != "apply":
+                raise ValueError("초음파는 '설정 적용'으로 MODE 명령만 보냅니다(START·STOP 없음)")
+            if len(macs) != 1:
+                raise ValueError("초음파 MODE 명령은 대상 MAC 1대만 지정하세요")
+            config = ultrasonic_config(body.get("ultra_mode"), body.get("ultra_commpath"), body.get("ultra_period"))
+            payload = monitor.publish_config(macs, config, f"초음파 MODE {config['MODE']}")
+        elif action == "stop":
+            # 수신기 V057·V070 STOP: SENSORTYPE 0 → retain 삭제 → normal(종류가 PIEZO면 1, 아니면 2).
             # normal 설정은 지금 화면 칸(주기, Fs+N, G Range, 게인)으로 만든다. 칸 값이 잘못되면 아무것도 보내지 않는다.
             normal = _sensor_config(
                 sensor,
@@ -183,16 +227,16 @@ def monitor_command(body: dict):
             payload = monitor.stop_to_normal(macs, normal, "STOP")
         elif action in ("start", "apply"):
             label = "START" if action == "start" else "설정 적용"
-            # 수신기 V063(2026-11-23 결정): START는 센서 타입 칸과 상관없이 collection으로 보낸다(PIEZO 3, MEMS 4).
-            # 설정 적용은 고른 값(1~4) 그대로. 0은 위 STOP 절차로 갔다.
-            sensor_type = ("3" if sensor == "PIEZO" else "4") if action == "start" else body.get("sensor_type")
+            # 수신기 V070(2026-12-11 web_mqtt에서 합침): START도 센서 타입 칸 값(1~4)을 그대로 보낸다(V063은 3/4로 바꿨다).
+            # 0과 종류가 맞지 않는 값은 거부한다(V063 웹은 설정 적용 0을 STOP 3단계로 보냈다).
+            code = checked_sensor_type(sensor, body.get("sensor_type"))
             payload = monitor.publish_config(
                 macs,
                 _sensor_config(
                     sensor,
                     period,
                     profile,
-                    sensor_type=sensor_type,
+                    sensor_type=code,
                     g_range=g_range,
                     piezo_gain=piezo_gain,
                 ),

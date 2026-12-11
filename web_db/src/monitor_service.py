@@ -114,6 +114,58 @@ def custom_profile(sensor, rate, count):
     return str(rate_value), str(count_value)
 
 
+# 초음파 MODE 명령(수신기 V070 _build_ultrasonic_retain, 패킷 규격 '초음파 신규', 2026-12-11 web_mqtt에서 합침).
+# - MODE 0 운영: {"MODE":0,"SENSING_PERIOD":"600"}. 주기는 60초(1분) 이상만.
+# - MODE 1 데이터 수집: {"MODE":1,"COMMPATH":"0","SENSING_PERIOD":"0"}. COMMPATH 0 = MQTT, 1 = MQTT + 시리얼.
+# - MODE 2 시리얼 전용: 규격에 "모니터링용 전용, 서버에서는 나오면 안 됨"이라 웹(서버)은 만들지 않는다.
+#   V070(모니터링 프로그램)은 경고를 띄우고 보낼 수 있다.
+# MODE는 숫자, COMMPATH·SENSING_PERIOD는 글자(규격 예시와 V070이 같다).
+ULTRASONIC_MODES = {"0": "운영", "1": "데이터 수집"}
+ULTRASONIC_MIN_RUN_PERIOD = 60
+
+
+def ultrasonic_config(mode, commpath="0", period="600"):
+    """초음파 MODE 0/1 retain 명령 JSON. 값이 잘못되면 ValueError(이유)."""
+    code = str(mode if mode is not None else "").strip()
+    if code == "2":
+        raise ValueError("초음파 MODE 2(시리얼 전용)는 모니터링 프로그램 전용입니다. 웹(서버)에서는 보내지 않습니다")
+    if code not in ULTRASONIC_MODES:
+        raise ValueError("초음파 MODE는 0(운영) 또는 1(데이터 수집)이어야 합니다")
+    text = str(period if period is not None else "").strip()
+    if not text.isdigit():
+        raise ValueError("초음파 SENSING_PERIOD는 0 이상의 정수(초)여야 합니다")
+    value = int(text)
+    if code == "0" and value < ULTRASONIC_MIN_RUN_PERIOD:
+        raise ValueError(f"초음파 운영 모드(MODE 0)는 주기 {ULTRASONIC_MIN_RUN_PERIOD}초(1분) 이상만 보낼 수 있습니다")
+    payload = {"MODE": int(code)}
+    if code == "1":
+        path = str(commpath if commpath is not None else "").strip()
+        if path not in ("0", "1"):
+            raise ValueError("초음파 COMMPATH는 0(MQTT) 또는 1(MQTT + 시리얼)이어야 합니다")
+        payload["COMMPATH"] = path
+    payload["SENSING_PERIOD"] = str(value)
+    return payload
+
+
+def checked_sensor_type(sensor, sensor_type):
+    """START·설정 적용에 쓸 SENSORTYPE(수신기 V070 _validated_manual_config, 2026-12-11 web_mqtt에서 합침).
+
+    - 고른 값 그대로 쓴다(1~4). START도 3/4로 바꾸지 않는다(V063은 바꿨다).
+    - 0은 거부한다. STOP 버튼(3단계)을 쓴다.
+    - 종류와 맞지 않으면 거부한다(PIEZO에 2/4, ADXL에 1/3).
+    """
+    code = str(sensor_type if sensor_type is not None else "").strip()
+    if code == "0":
+        raise ValueError("SENSORTYPE 0은 STOP 버튼을 쓰세요(STOP → retain 삭제 → normal 3단계)")
+    if code not in ("1", "2", "3", "4"):
+        raise ValueError("센서 타입은 1~4 중 하나여야 합니다")
+    kind = str(sensor or "").strip().upper()
+    expected = "PIEZO" if code in ("1", "3") else "ADXL"
+    if kind != expected:
+        raise ValueError(f"센서 종류({kind})와 SENSORTYPE={code}가 다릅니다. 종류와 센서 타입을 다시 확인하세요")
+    return code
+
+
 def _sensor_config(sensor, period, profile, stop=False, sensor_type=None, g_range="16", piezo_gain="30"):
     """모니터 명령 JSON. COMMPATH는 0으로 고정한다.
 
@@ -223,7 +275,11 @@ class MonitorService:
            설정 JSON이면 sensor_config에도 남긴다(대문 연결 판정이 주기·STOP을 읽는다). 측정 처리는 하지 않는다.
         2. 초음파(D/ 토픽, 또는 samplerate·numofsample 없음)인지 먼저 보고, 아니면 classify_vibration
            (PIEZO / ADXL-X·Y·Z). samplerate 값과 numofsample이 다 있어야 진동이다.
-        3. sensorData HEX를 샘플로 푼다. 실패하면 로그만 남기고 이 패킷은 저장하지 않는다.
+        3. 진동(PIEZO·ADXL)은 신규 프로토콜 점검(수신기 V070, 2026-12-11 web_mqtt에서 합침, decode.inspect_vibration_protocol).
+           acqStatus가 OK가 아니거나 HEX 길이가 numofsample × 4와 다르면 '[프로토콜 점검]' 로그를 남기고,
+           그래프·SQLite(통계)에는 넣지 않고 HEX CSV에만 남긴다(decoded CSV도 쓰지 않음).
+           acqStatus가 있는 PIEZO는 escape를 풀지 않는다(신규 RAW signed int16).
+        3-1. sensorData HEX를 샘플로 푼다. 실패하면 로그만 남기고 이 패킷은 저장하지 않는다.
         4. records[MAC][축]에 최신 한 개만 둔다. 수신 화면 그래프는 이것만 그린다.
         5. _save_csv로 CSV 큐와 SQLite packet에 같은 원본을 넘긴다.
         """
@@ -263,12 +319,25 @@ class MonitorService:
         default_fs = 3200.0 if sensor_key == "ADXL" else 25600.0
         fs = float(mon.normalize_sample_rate(sensor_key, obj.get("samplerate"), default_fs))
         axis = kind.split("-")[-1] if kind.startswith("ADXL-") else kind
+        new_protocol, protocol_warnings = (
+            mon.inspect_vibration_protocol(obj) if kind != "ULTRASONIC" else (False, [])
+        )
+        if protocol_warnings:
+            # 수신기 V070: 오류 상태·길이 불일치 프레임은 그래프에서 빼고 원본 HEX만 남긴다.
+            # 웹은 SQLite packet이 통계의 원본이라 DB에도 넣지 않는다. 받은 것은 MAC 칩 개수·시각에는 센다.
+            self.log(f"[프로토콜 점검] {device or 'UNKNOWN'} / {kind} / {'; '.join(protocol_warnings)} (그래프·DB 제외, HEX CSV만 저장)")
+            if device:
+                stat = self.device_stats.setdefault(device, {"count": 0, "last": ""})
+                stat["count"] += 1
+                stat["last"] = datetime.now().strftime("%m-%d %H:%M:%S")
+            self._save_csv(obj, kind, axis, sensor_hex, [], None, valid=False)
+            return
         try:
             if kind == "ULTRASONIC":
                 samples, _freq, meta = mon.decode_ultrasonic_samples(sensor_hex)
                 record = {"kind": "spectrum", "x": np.asarray(_freq, dtype=np.float64), "y": np.asarray(samples, dtype=np.float64)}
             elif kind == "PIEZO":
-                samples = mon.decode_piezo_samples(sensor_hex, obj.get("numofsample"))
+                samples = mon.decode_piezo_samples(sensor_hex, obj.get("numofsample"), new_protocol=new_protocol)
                 record = {"kind": "waveform", "samples": np.asarray(samples, dtype=np.float64), "fs": fs, "physical": False}
             else:
                 samples = mon.decode_vibration_samples(sensor_hex, obj.get("numofsample"))
@@ -294,10 +363,14 @@ class MonitorService:
         if record["kind"] == "waveform" and record["physical"]:
             g = record["samples"] * gen.read_mems_g_per_lsb()
             rms = f" gRMS={float(np.sqrt(np.mean(np.square(g)))):.6g}"
-        self.log(f"{record['device']} {kind} N={len(samples) if kind != 'ULTRASONIC' else len(record['y'])}{rms}")
+        # 수신기 V070처럼 온도가 있으면 로그에 붙인다(원본 값 그대로, 0.1도 단위 정수).
+        temps = "".join(f" {name}={obj.get(name)}" for name in ("piezotempr", "mcutempr") if obj.get(name) not in (None, ""))
+        self.log(f"{record['device']} {kind} N={len(samples) if kind != 'ULTRASONIC' else len(record['y'])}{rms}{temps}")
 
-    def _save_csv(self, obj, kind, axis, sensor_hex, decoded, meta):
+    def _save_csv(self, obj, kind, axis, sensor_hex, decoded, meta, valid=True):
         """같은 패킷을 CSV 큐와 SQLite packet에 넣는다. 통계는 계산하지 않는다.
+
+        valid=False(신규 프로토콜 점검 실패, 수신기 V070): HEX CSV에만 쓰고 decoded CSV·SQLite에는 넣지 않는다.
 
         CSV는 큐에 넣고 바로 돌아온다(CsvWriter 스레드가 쓴다).
         SQLite는 이 자리에서 바로 INSERT·commit한다. 저장이 실패해도 로그만 남기고
@@ -319,12 +392,18 @@ class MonitorService:
             "acq_status": "" if obj.get("acqStatus") is None else str(obj.get("acqStatus")),
             "ap_ssid": "" if obj.get("apSsid") is None else str(obj.get("apSsid")),
             "ap_rssi": "" if obj.get("apRssi") is None else str(obj.get("apRssi")),
+            # 수신기 V070 CSV 열(2026-12-11 web_mqtt에서 합침). 없거나 null이면 빈 칸. DB에는 넣지 않는다.
+            "piezo_temp": "" if obj.get("piezotempr") is None else str(obj.get("piezotempr")),
+            "mcu_temp": "" if obj.get("mcutempr") is None else str(obj.get("mcutempr")),
+            "protocol_valid": bool(valid),
             "sensor_data": sensor_hex,
             "decoded": np.asarray(decoded),
             "meta": meta,
             "received_at": datetime.now().isoformat(timespec="milliseconds"),
         }
         self.csv.submit(item)
+        if not valid:
+            return
         try:
             self.store.save_packet(item)
         except Exception as exc:
@@ -668,7 +747,8 @@ class MonitorService:
 
         - retain=True(설정 적용, START): QoS 1, retain. 브로커가 마지막 값을 들고 있다가
           센서가 나중에 붙어도 그 설정을 준다. 그 JSON을 sensor_config에 MAC별로 남긴다.
-          PUBACK은 기다리지 않는다(V057과 같음. 보내기 요청이 받아졌는지 rc만 본다).
+          PUBACK을 PUBACK_TIMEOUT_S초까지 기다리고, 오지 않으면 그 MAC은 실패로 센다(수신기 V070, 2026-12-11 web_mqtt에서 합침.
+          web_db·V063은 rc만 봤다). PUBACK은 브로커가 받았다는 뜻이지 센서가 적용했다는 뜻은 아니다.
         - retain=False(현재 설정 조회 CONFIG ?): 구독 QoS로 보내고 남기지 않는다.
         - 본문은 JSON만. CR LF를 붙이지 않는다. CR 포함 1024바이트를 넘으면 보내지 않는다.
         - 여러 MAC 중 일부가 실패해도 나머지는 보내고, 끝에 실패 목록을 오류로 알린다.
@@ -682,11 +762,16 @@ class MonitorService:
                 info = self.client.publish(f"S/{mac}", text.encode("utf-8"), qos=qos, retain=retain)
                 if info.rc != mqtt.MQTT_ERR_SUCCESS:
                     raise RuntimeError(f"rc={info.rc}")
+                if retain:
+                    info.wait_for_publish(timeout=PUBACK_TIMEOUT_S)
+                    if not info.is_published():
+                        raise RuntimeError(f"PUBACK 시간 초과({PUBACK_TIMEOUT_S}초)")
             except Exception as exc:
                 failures.append(f"{mac}({exc})")
                 self.log(f"{label} S/{mac} 전송 실패: {exc}")
                 continue
-            self.log(f"{label} S/{mac} QoS={qos} retain={retain} {text}")
+            ack = " PUBACK 확인(센서 적용 확인 아님)" if retain else ""
+            self.log(f"{label} S/{mac} QoS={qos} retain={retain}{ack} {text}")
             if retain:
                 self._save_config(mac, payload, label)
         if failures:

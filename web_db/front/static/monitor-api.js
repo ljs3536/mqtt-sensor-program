@@ -121,9 +121,20 @@ async function pushView() {
   await refresh();
 }
 
-/** 고른 MAC으로 설정 적용, START, STOP, 설정 조회를 보낸다. 보냈으면 true. */
+/**
+ * 고른 MAC으로 설정 적용, START, STOP, 설정 조회를 보낸다. 보냈으면 true. (수신기 V070과 같게, 2026-12-11 web_mqtt에서 합침).
+ *
+ * - 보내기 전에 서버 미리보기(/api/monitor/command/preview)로 실제로 나갈 JSON을 만들어 확인 창에 보인다
+ *   (V070 _confirm_manual_config_send: 작업, 모드, 전송 방식 QoS 1·retain, 대상, 실제 JSON, collection 배터리 경고).
+ *   미리보기가 거부하면(센서 타입 0, 종류와 타입 불일치, 칸 값 오류) 이유를 보이고 보내지 않는다.
+ * - START·설정 적용: 센서 타입 칸 값(1~4) 그대로. START도 3/4로 바꾸지 않는다(V063은 바꿨다).
+ * - STOP: SENSORTYPE 0 → retain 삭제 → normal(PIEZO 1, MEMS 2). 확인 창에는 마지막 normal JSON을 보인다.
+ * - 초음파: '설정 적용'으로 MODE 명령만, 대상 MAC 1대만.
+ * - 현재 설정 조회(CONFIG ?)는 retain이 아니라 확인만 묻는다.
+ */
 async function command(action) {
   const macs = commandTargets();
+  if (!macs) return false; // 직접 입력 MAC 형식 오류(commandTargets가 알렸다)
   if (!macs.length) {
     alert("체크된 MAC이 없고, 직접 입력한 MAC도 없습니다.");
     return false;
@@ -131,39 +142,65 @@ async function command(action) {
   const names = {
     apply: "설정 적용",
     start: "START",
-    stop: "STOP",
+    stop: "STOP(0) → retain 삭제 → NORMAL 복귀",
     query: "현재 설정 조회",
   };
   const label = names[action] || action;
-  if (!confirm(`${macs.join(", ")} 주소로 ${label}하겠습니까?`)) return false;
+  const fields = commandFields();
+  const ultra = fields.sensor === "ULTRASONIC";
+  if (ultra && macs.length !== 1) {
+    alert("초음파 MODE 명령은 대상 MAC 1대만 지정하세요.");
+    return false;
+  }
+  if (action === "query") {
+    if (!confirm(`${macs.join(", ")} 주소로 ${label}하겠습니까?`)) return false;
+  } else {
+    // STOP의 확인 창에는 마지막에 남는 normal 설정을 보인다.
+    const previewFields = action === "stop"
+      ? { ...fields, sensor_type: fields.sensor === "PIEZO" ? "1" : "2" }
+      : fields;
+    const preview = await postJson("/api/monitor/command/preview", previewFields).catch(() => null);
+    if (!preview || !preview.response.ok) {
+      alert((preview && preview.data.detail) || "보낼 JSON을 만들지 못했습니다");
+      return false;
+    }
+    const payload = preview.data.payload || {};
+    const json = JSON.stringify(payload);
+    const code = String(payload.SENSORTYPE ?? "");
+    const modeText = ultra
+      ? `초음파 MODE ${payload.MODE} (${payload.MODE === 1 ? "데이터 수집" : "운영"})`
+      : `SENSORTYPE=${code} (${{ 1: "PIEZO NORMAL", 2: "MEMS NORMAL", 3: "PIEZO COLLECTION", 4: "MEMS COLLECTION" }[code] || "?"})`;
+    const warnings = [];
+    if (!ultra && (code === "3" || code === "4") && action !== "stop") {
+      warnings.push("주의: COLLECTION은 장시간 측정으로 배터리 소모가 늘 수 있습니다.");
+    }
+    if (ultra) {
+      warnings.push("초음파 Rev 2 센서가 맞는지 확인하세요.");
+      if (payload.MODE === 1) warnings.push("MODE 1은 retain으로 남아 끝낼 때까지 계속 수집합니다. 끝낼 때는 MODE 0을 보내세요.");
+    }
+    const message =
+      `작업: ${ultra ? "초음파 MODE 설정" : label}\n` +
+      `모드: ${modeText}\n` +
+      `전송: MQTT QoS=1 / Retain=True (브로커 저장값 변경)\n` +
+      `대상 (${macs.length}개):\n${macs.join("\n")}\n\n` +
+      `${action === "stop" ? "마지막 NORMAL JSON" : "실제 JSON"}:\n${json}` +
+      (warnings.length ? `\n\n${warnings.join("\n")}` : "") +
+      "\n\n이 명령을 전송할까요?";
+    if (!confirm(message)) return false;
+  }
   // STOP은 MAC마다 3단계(STOP → retain 삭제 → normal)를 보내고 단계마다 PUBACK을 기다린다(최대 10초씩).
+  // 설정 적용·START도 PUBACK을 기다린다(V070).
   const buttons = ["#start", "#stop", "#apply", "#query"].map((id) => document.querySelector(id)).filter(Boolean);
   buttons.forEach((button) => (button.disabled = true));
-  // 설정 적용에서 센서 타입 0을 고르면 서버가 STOP 3단계로 보낸다(수신기 V063).
-  const stopping = action === "stop" || (action === "apply" && document.querySelector("#sensorType") && sensorType.value === "0");
-  if (stopping) MonitorJson.status("STOP 3단계 전송 중(단계마다 PUBACK 대기)…");
-  const { response, data } = await postJson("/api/monitor/command", {
-    action,
-    macs,
-    sensor: sensor.value,
-    // 칸 글자 그대로 보낸다. 0 이상의 정수인지는 서버가 수신기 V057과 같은 규칙으로 검사한다
-    // (예전에는 Number()로 바꿔 빈칸이 0이 되고, 서버가 0을 1로 바꿨다).
-    period: period.value.trim(),
-    profile: profile.value,
-    // 직접 입력을 켰으면 목록 대신 이 두 값(서버가 custom_profile로 검사, 잘못되면 아무것도 보내지 않음).
-    custom: !!document.querySelector("#customFsn")?.checked,
-    custom_rate: document.querySelector("#customRate")?.value.trim() || "",
-    custom_count: document.querySelector("#customCount")?.value.trim() || "",
-    sensor_type: document.querySelector("#sensorType") ? sensorType.value : "",
-    g_range: document.querySelector("#gRange") ? gRange.value : "16",
-    piezo_gain: document.querySelector("#piezoGain") ? piezoGain.value : "30",
-  }).finally(() => buttons.forEach((button) => (button.disabled = false)));
+  if (action === "stop") MonitorJson.status("STOP 3단계 전송 중(단계마다 PUBACK 대기)…");
+  const { response, data } = await postJson("/api/monitor/command", { action, macs, ...fields })
+    .finally(() => buttons.forEach((button) => (button.disabled = false)));
   if (!response.ok) {
-    if (stopping) MonitorJson.status("");
+    if (action === "stop") MonitorJson.status("");
     alert(data.detail || "명령 실패");
     return false;
   }
-  MonitorJson.sent(label, macs, data.payload || "");
+  MonitorJson.sent(ultra ? "초음파 MODE" : names[action] === names.stop ? "STOP" : label, macs, data.payload || "");
   return true;
 }
 

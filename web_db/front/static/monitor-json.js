@@ -138,6 +138,7 @@ const MonitorJson = (() => {
     const value = checkRaw();
     if (!value) return;
     const macs = commandTargets();
+    if (!macs) return; // 직접 입력 MAC 형식 오류(commandTargets가 알렸다)
     if (!macs.length) {
       alert("체크된 MAC이 없고, 직접 입력한 MAC도 없습니다.");
       return;
@@ -229,5 +230,9 @@ function commandFields() {
     sensor_type: document.querySelector("#sensorType") ? sensorType.value : "",
     g_range: document.querySelector("#gRange") ? gRange.value : "16",
     piezo_gain: document.querySelector("#piezoGain") ? piezoGain.value : "30",
+    // 초음파 MODE 명령(2026-12-11 web_mqtt에서 합침). 종류가 초음파일 때만 서버가 쓴다.
+    ultra_mode: document.querySelector("#ultraMode")?.value || "0",
+    ultra_commpath: document.querySelector("#ultraCommpath")?.value || "0",
+    ultra_period: document.querySelector("#ultraPeriod")?.value.trim() || "",
   };
 }

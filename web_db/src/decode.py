@@ -280,13 +280,62 @@ def decode_vibration_samples(sensor_hex, numofsample=None):
     )
 
 
-def decode_piezo_samples(sensor_hex, numofsample=None):
-    """PIEZO: 기존 로직 유지, PC Little Endian reorder만 제거."""
+def decode_piezo_samples(sensor_hex, numofsample=None, new_protocol=False):
+    """PIEZO 샘플(수신기 V070과 같다, 2026-12-11 web_mqtt에서 합침).
+
+    - 신규 프로토콜(acqStatus가 있는 패킷, MCP33131D): 센서 RAW signed int16 그대로. escape를 풀지 않는다.
+    - 구형(acqStatus 없음): 예전처럼 통신 escape(7D5E → 7E, 7D5D → 7D)를 푼 뒤 읽는다.
+    PC에서 Little Endian 순서 바꾸기는 둘 다 하지 않는다.
+    """
     return _decode_sensor_words_without_byte_swap(
         sensor_hex,
         numofsample,
         label="PIEZO",
+        restore_escape=not new_protocol,
     )
+
+
+# 2026-11-09 신규 진동 프로토콜(수신기 V070 inspect_vibration_protocol, 2026-12-11 web_mqtt에서 합침).
+# 센서 RAW는 signed int16 4 HEX/sample. acqStatus가 있는 패킷을 신규 형식으로 보고, 예전 PIEZO escape 처리와 구분한다.
+# acqStatus 값: 패킷 규격 1.10.
+PROTOCOL_ACQ_STATUSES = frozenset({
+    "OK", "CMD_TIMEOUT_FALLBACK", "ACQ_TIMEOUT", "SENSOR_ERROR",
+    "INVALID_CONFIG", "ABORTED", "FRAME_ACK_TIMEOUT",
+})
+
+
+def inspect_vibration_protocol(obj):
+    """진동(PIEZO·ADXL) 패킷 점검. 돌려주는 값: (신규 프로토콜 여부, 경고 목록).
+
+    수신기 V070과 같은 규칙이다.
+    - acqStatus가 없으면 구형 패킷: (False, []). 점검하지 않는다.
+    - acqStatus가 OK가 아니면 경고(알려진 오류 상태 / 알 수 없는 상태).
+    - len(sensorData)가 numofsample × 4가 아니거나, HEX가 아닌 글자가 있거나, numofsample이 정수가 아니면 경고.
+    경고가 있는 패킷은 그래프·DB(통계)에서 빼고, 원본 HEX CSV에만 남긴다(부르는 쪽이 한다).
+    """
+    if not isinstance(obj, dict):
+        return False, ["JSON 객체가 아닙니다"]
+    if "acqStatus" not in obj:
+        return False, []
+    warnings = []
+    status = str(obj.get("acqStatus") or "").strip().upper()
+    if status != "OK":
+        detail = "알 수 없는 상태" if status not in PROTOCOL_ACQ_STATUSES else "센싱 상태 오류"
+        warnings.append(f"acqStatus={status or '(빈 값)'} ({detail})")
+    try:
+        count = int(obj.get("numofsample"))
+        sensor_data = obj.get("sensorData")
+        if count < 0:
+            warnings.append("numofsample 음수")
+        elif not isinstance(sensor_data, str):
+            warnings.append("sensorData가 HEX 문자열이 아닙니다")
+        elif len(sensor_data) != count * 4:
+            warnings.append(f"sensorData HEX 길이 불일치: {len(sensor_data)} != {count}*4")
+        elif any(c not in "0123456789abcdefABCDEF" for c in sensor_data):
+            warnings.append("sensorData에 HEX가 아닌 문자가 있습니다")
+    except (TypeError, ValueError):
+        warnings.append("numofsample이 정수가 아닙니다")
+    return True, warnings
 
 
 def decode_ultrasonic_samples(sensor_hex):

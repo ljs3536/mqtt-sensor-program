@@ -5,7 +5,32 @@ document.querySelector("#clearLog").onclick = () => {
 document.querySelector("#sensor").onchange = () => {
   fillProfiles();
   syncSensorType(true);
+  syncUltrasonic();
 };
+
+/*
+ * 초음파 MODE 칸(2026-12-11 web_mqtt에서 합침, 수신기 V070).
+ * 종류가 초음파면 진동 칸(주기·Fs+N·센서 타입·G Range·게인)과 START·STOP을 숨기고 MODE·COMMPATH·주기를 연다.
+ * MODE를 바꾸면 V070처럼 주기를 기본값으로 바꾼다(운영 600초, 데이터 수집 0초). COMMPATH는 데이터 수집일 때만.
+ */
+const ULTRA_NOTES = {
+  0: "운영: 60초(1분) 이상 · Rev 2 센서 · 대상 MAC 1대",
+  1: "데이터 수집: 0초 이상 · retain으로 남아 MODE 0을 보낼 때까지 계속 수집 · 대상 MAC 1대",
+};
+function syncUltrasonic() {
+  const ultra = sensor.value === "ULTRASONIC";
+  document.querySelectorAll(".vib-only").forEach((element) => { element.hidden = ultra; });
+  document.querySelectorAll(".ultra-only").forEach((element) => { element.hidden = !ultra; });
+  const mode = document.querySelector("#ultraMode").value;
+  document.querySelector("#ultraCommField").hidden = !ultra || mode !== "1";
+  document.querySelector("#ultraNote").textContent = ULTRA_NOTES[mode] || "";
+}
+document.querySelector("#ultraMode").addEventListener("change", () => {
+  document.querySelector("#ultraPeriod").value = document.querySelector("#ultraMode").value === "1" ? "0" : "600";
+  syncUltrasonic();
+  MonitorJson.schedulePreview();
+});
+syncUltrasonic();
 document.querySelector("#sensorType")?.addEventListener("change", () => syncSensorType(false));
 
 /*
@@ -103,22 +128,16 @@ function setSensorTypeBox(collection) {
   syncSensorType(false);
   MonitorJson.schedulePreview(); // 칸을 코드로 바꿔 change가 없으므로 보낼 JSON을 직접 다시 만든다
 }
-// 수신기 V063과 같게(2026-11-23 결정):
-// - START: 센서 타입 칸과 상관없이 collection으로 시작한다(PIEZO 3, MEMS 4). 서버도 같은 값으로 바꿔 보낸다.
-//   보낸 뒤 칸도 3/4로 바꿔 지금 상태를 보이게 한다.
+// 수신기 V070과 같게(2026-12-11 web_mqtt에서 합침):
+// - START·설정 적용: 센서 타입 칸 값(1~4) 그대로 보낸다. START도 3/4로 바꾸지 않고 칸도 그대로 둔다.
+//   0이나 종류와 맞지 않는 값은 서버가 거부한다(0은 STOP 버튼).
 // - STOP: SENSORTYPE 0 → retain 삭제 → normal(PIEZO 1, MEMS 2). 끝나면 칸을 normal로.
-// - 설정 적용: 고른 값 그대로. 0을 고르면 STOP과 같은 3단계를 밟고 칸을 normal로 돌린다.
-document.querySelector("#start").onclick = async () => {
-  if (await command("start")) setSensorTypeBox(true);
-};
+document.querySelector("#start").onclick = () => command("start");
 document.querySelector("#stop").onclick = async () => {
   if (await command("stop")) setSensorTypeBox(false);
 };
 syncSensorType(false);
-document.querySelector("#apply").onclick = async () => {
-  const stopping = document.querySelector("#sensorType") && sensorType.value === "0";
-  if ((await command("apply")) && stopping) setSensorTypeBox(false);
-};
+document.querySelector("#apply").onclick = () => command("apply");
 document.querySelector("#query").onclick = () => command("query");
 document.querySelector("#device").onchange = () => { graphDevice = device.value; refresh(); };
 

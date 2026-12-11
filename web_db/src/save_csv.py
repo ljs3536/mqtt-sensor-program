@@ -126,6 +126,8 @@ class CsvWriter:
             "numofsample", "payload_bytes",
             # 수신기 V057과 같은 열. 센서가 보낸 상태 메타데이터를 받은 그대로(없으면 빈 칸) 남긴다.
             "acqStatus", "apSsid", "apRssi",
+            # 수신기 V070과 같은 열(2026-12-11 web_mqtt에서 합침). PIEZO·MCU 온도(센서가 보낸 그대로).
+            "piezotempr", "mcutempr",
         ]
         hex_header = common + ["sensorData_bytes", "sensorData_hex"]
         decoded_header = common + ["decoded_sample_count", "decoded_samples"]
@@ -153,12 +155,18 @@ class CsvWriter:
                     item["kind"], item["axis"], item["seq"], item["tick"], item["battery"],
                     item["sample_rate"], item["num_samples"], item["payload_bytes"],
                     item.get("acq_status", ""), item.get("ap_ssid", ""), item.get("ap_rssi", ""),
+                    item.get("piezo_temp", ""), item.get("mcu_temp", ""),
                 ]
                 hex_path = session / f"{device}_{kind}_sensorData_hex.csv"
                 hex_writer, hex_file = writer_for(hex_path, hex_header)
                 sensor_data = item["sensor_data"]
                 hex_writer.writerow(base + [len(sensor_data) // 2, sensor_data])
                 hex_file.flush()
+                # 수신기 V070: 신규 프로토콜 점검에 실패한 패킷은 HEX만 남기고 decoded에는 쓰지 않는다
+                # (정상 샘플처럼 보이지 않게).
+                if not item.get("protocol_valid", True):
+                    self.saved += 1
+                    continue
                 decoded_path = session / f"{device}_{kind}_decoded_samples.csv"
                 if item["kind"] == "ULTRASONIC":
                     row_writer, row_file = writer_for(decoded_path, ultrasonic_header)

@@ -886,3 +886,9 @@ body.layout-pin .packet-info .info-chip { flex: 0 0 auto; white-space: nowrap; }
   background: #fff4df; color: #7d3600; border: 1px solid #e4ad58; border-radius: 5px; padding: 6px 8px;
 }
 
+
+/* 초음파 MODE 칸(2026-12-11 web_mqtt에서 합침). 종류에 따라 진동 칸(.vib-only)과 초음파 칸(.ultra-only)을 hidden으로 바꾼다.
+   .fsn-field·label 등에 display가 지정돼 있어도 hidden이 이기게 한다. */
+.mon-cmd .vib-only[hidden],
+.mon-cmd .ultra-only[hidden] { display: none !important; }
+.mon-cmd .ultra-note { grid-column: 1 / -1; margin: 0; }

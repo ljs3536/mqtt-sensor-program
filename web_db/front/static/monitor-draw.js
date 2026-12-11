@@ -208,8 +208,26 @@ function selectedList() {
 function commandTargets() {
   const checked = [...selectedMacs];
   const typed = manualMac.value.trim();
-  if (typed && !checked.includes(typed)) checked.push(typed);
+  if (typed) {
+    // 직접 입력 MAC 검사·정리(수신기 V070 _normalize_manual_mac, 2026-12-11). 12자리 HEX 또는 AA:BB:CC:DD:EE:FF(- 도 됨)만 받고
+    // 대문자 12자리로 바꾼다. 소문자나 콜론이 그대로 토픽에 들어가면 센서가 듣지 않는 S/{다른 글자}로 명령이 나갔다.
+    // 틀리면 알리고 null(부르는 쪽이 보내지 않음). 체크한 수신 MAC은 센서가 보낸 그대로라 검사하지 않는다(V070과 같음).
+    const mac = normalizeManualMac(typed);
+    if (!mac) {
+      alert("MAC 직접 입력은 12자리 HEX 또는 AA:BB:CC:DD:EE:FF 형식이어야 합니다.");
+      return null;
+    }
+    if (!checked.includes(mac)) checked.push(mac);
+  }
   return checked;
+}
+
+/** 직접 입력 MAC을 대문자 12자리로. 형식이 틀리면 null. */
+function normalizeManualMac(value) {
+  const text = String(value || "").trim();
+  if (/^[0-9A-Fa-f]{12}$/.test(text)) return text.toUpperCase();
+  if (/^[0-9A-Fa-f]{2}([:-])[0-9A-Fa-f]{2}(\1[0-9A-Fa-f]{2}){4}$/.test(text)) return text.replace(/[:-]/g, "").toUpperCase();
+  return null;
 }
 
 /** 수신 MAC 칩을 다시 그린다. 체크 상태는 selectedMacs를 유지한다. */
