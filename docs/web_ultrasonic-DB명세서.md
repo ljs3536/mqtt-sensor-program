@@ -181,10 +181,10 @@ erDiagram
 | `mac` | `TEXT` | `NOT NULL` | 대상 센서 MAC. 기본 모델은 `'*'` |
 | `model_type` | `TEXT` | `NOT NULL DEFAULT 'CNN'` | 모델 종류 |
 | `file_key` | `TEXT` | `NOT NULL DEFAULT ''` | 파일 접두사. 기본 모델 `'default'`, 학습 모델 `'model_{id}'` |
-| `params` | `TEXT` | `NOT NULL DEFAULT '{}'` | 학습값 JSON(`{"model_type":"CNN","lr":5e-5,"support":5,"query":8,"filters":20,"epochs":20}`) |
+| `params` | `TEXT` | `NOT NULL DEFAULT '{}'` | 학습값 JSON(`{"model_type":"CNN","lr":5e-5,"support":5,"query":8,"filters":20,"epochs":20}`). 2026-12-10부터 학습이 끝나면 `train_count`·`val_count`(학습/검증 건수), `auto_threshold`(자동 계산 임계치), `threshold_basis`(`validation` 또는 예전 AI 서버면 `train_max`)를 더한다 |
 | `sample_count` | `INTEGER` | `NOT NULL DEFAULT 0` | 학습 데이터 수(최대 500, 기본 모델은 0) |
-| `score_min`, `score_max`, `score_mean` | `REAL` | `NULL` | 학습 데이터 점수 최소·최대·평균 |
-| `threshold` | `REAL` | `NULL` | 이상 판정 임계치(`score >= threshold` → 이상). 기본 모델은 처음 `0.01`, 학습 모델은 처음 `score_max`. 바꾸면 다음 추론부터 |
+| `score_min`, `score_max`, `score_mean` | `REAL` | `NULL` | 검증 데이터 점수 최소·최대·평균(2026-12-10 전에 만든 모델은 학습 데이터 점수) |
+| `threshold` | `REAL` | `NULL` | 이상 판정 임계치(`score >= threshold` → 이상). 기본 모델은 처음 `0.01`, 학습 모델은 처음 AI 서버가 검증 점수로 계산한 값(`max(검증 최댓값×1.3, 평균+6σ)`, 예전 모델은 `score_max`). 바꾸면 다음 추론부터 |
 | `status` | `TEXT` | `NOT NULL DEFAULT 'training'` | `'training'` / `'ready'` / `'failed'` / `'canceled'`(사용자가 학습 중지, 2026-12-04). 서버 시작 때 남아 있는 `'training'`은 `'failed'`(error '서버 재시작으로 학습이 중단됨')로 바꾼다 |
 | `error` | `TEXT` | `NOT NULL DEFAULT ''` | 학습 실패 이유(최대 500자) |
 | `created_at` | `TEXT` | `NOT NULL` | 생성 시작 시각 |

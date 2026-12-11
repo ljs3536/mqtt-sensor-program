@@ -24,7 +24,3 @@ web_db/Dockerfile
 docker-data
 docker-bundle
 docker/make_bundle.py
-# web_mqtt(2026-12-01, V070 retain 명령 시험판) 데이터
-web_mqtt/sensor.sqlite*
-web_mqtt/site_files
-web_mqtt/data_csv_web

@@ -23,12 +23,6 @@ sensor_web_db/
 
 # 운영 배포용 설정 DB(export_settings 결과, 2026-11-25). 저장소에 넣지 않는다.
 deploy/
-# web_mqtt(2026-12-01, V070 retain 명령 시험판) 데이터
-web_mqtt/sensor.sqlite
-web_mqtt/sensor.sqlite-wal
-web_mqtt/sensor.sqlite-shm
-web_mqtt/sensor.sqlite.bak-*
-web_mqtt/site_files/
 # web_ultrasonic 진단모델 파일(2026-12-02, 로컬 실행 때 web_ultrasonic/models)
 web_ultrasonic/models/*
 !web_ultrasonic/models/default.ckpt

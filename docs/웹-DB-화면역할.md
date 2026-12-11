@@ -96,9 +96,14 @@ ADXL X/Y/Z는 축마다 한 줄이다. 같은 측정은 `set_no`가 같다. seq 
 - **Fs + N 직접 입력**(2026-11-24, 관리자·개발자 시험용): Fs + N 목록 아래 '직접 입력' 체크를 켜면 목록이 꺼지고 Fs(Hz)·N 두 칸이 열린다(처음엔 목록에서 고른 값으로 채움, 새로고침하면 다시 목록). START·설정 적용·STOP(normal 복귀 설정)에 쓰인다. 서버(`monitor_service.custom_profile`)가 보내기 전에 검사하고 틀리면 아무것도 보내지 않는다.
   - MEMS Fs: 센서가 레지스터 코드로 받으므로 25·50·100·200·400·800·1600·3200 Hz만. PIEZO Fs: 1~102400 Hz 정수. N: 16~65536 정수(오타 방지 범위).
   - 로그인이 없어 실제 권한 제한은 아니다. 체크를 켜야만 칸이 열리게 해 실수로 바꾸는 것만 막는다.
-- START·설정 적용은 수신기 V063과 같다(2026-11-23): **START는 센서 타입 칸과 상관없이 collection(PIEZO 3 / MEMS 4)** 으로 보내고 칸도 3/4로 바꾼다. **설정 적용은 고른 값 그대로**이고, 0을 고르면 아래 STOP과 같은 3단계를 밟는다.
+- START·설정 적용은 수신기 V070과 같다(2026-12-11, 전에는 V063: START는 3/4로 바꿈, 설정 적용 0은 STOP 절차): **둘 다 센서 타입 칸 값(1~4) 그대로** 보낸다. 0은 거부하고 STOP 버튼을 쓰라고 알린다. 종류와 맞지 않는 값(PIEZO에 2/4, ADXL에 1/3)도 거부한다. 보내고 나서 PUBACK을 10초까지 기다리고, 오지 않으면 그 MAC은 실패로 알린다(PUBACK은 브로커가 받았다는 뜻이지 센서가 적용했다는 뜻은 아니다).
+- MAC 직접 입력(V070 `_normalize_manual_mac`과 같음, 2026-12-11): 12자리 HEX 또는 AA:BB:CC:DD:EE:FF(- 도 됨)만 받고 대문자 12자리로 바꾼다. 틀리면 알리고 보내지 않는다. 체크한 수신 MAC은 센서가 보낸 그대로 쓴다. 서버도 같은 형식이면 대문자 12자리로 정리하고 같은 MAC은 한 번만 보낸다.
+- 보내기 전 확인 창(V070과 같음): 작업, 모드(SENSORTYPE과 뜻), 전송(QoS 1·retain), 대상 MAC 목록, 실제로 나갈 JSON(STOP은 마지막 normal JSON), collection(3/4)이면 배터리 경고. 서버 미리보기가 거부하면 이유를 보이고 보내지 않는다.
+- **초음파 MODE 명령**(V070·패킷 규격 '초음파 신규', 2026-12-11): 종류에서 '초음파'를 고르면 진동 칸과 START·STOP이 숨고 MODE·COMMPATH·주기 칸이 열린다. '설정 적용'으로 대상 MAC **1대**에만 retain으로 보낸다. MODE 0 운영 `{"MODE":0,"SENSING_PERIOD":"600"}`(주기 60초 이상), MODE 1 데이터 수집 `{"MODE":1,"COMMPATH":"0","SENSING_PERIOD":"0"}`(COMMPATH 0 MQTT, 1 MQTT+시리얼). MODE 2(시리얼 전용)는 규격에 '서버에서는 나오면 안 됨'이라 웹에는 없다. MODE를 바꾸면 주기가 기본값(운영 600, 수집 0)으로 바뀐다. MODE 1은 retain으로 남아 MODE 0을 보낼 때까지 계속 수집한다.
 - STOP은 3단계다: STOP(`SENSORTYPE 0`) → retain 삭제(빈 메시지) → normal 설정(PIEZO 1 / MEMS 2 + 지금 칸 값). 단계마다 PUBACK을 기다리고(최대 10초), 보내는 동안 명령 버튼이 잠긴다. 끝나면 센서 타입 칸이 normal로 돌아간다. 브로커에는 normal 설정이 남는다.
 - 현재 설정 조회는 연결 줄의 QoS로 보낸다.
+- **신규 프로토콜 점검(수신기 V070, 2026-12-11):** 진동 패킷에 `acqStatus`가 있으면 신규 형식으로 본다. `acqStatus`가 `OK`가 아니거나(`CMD_TIMEOUT_FALLBACK`·`ACQ_TIMEOUT`·`SENSOR_ERROR`·`INVALID_CONFIG`·`ABORTED`·`FRAME_ACK_TIMEOUT` 또는 모르는 값), `sensorData` 길이가 `numofsample × 4`가 아니거나 HEX가 아닌 글자가 있으면 로그 `[프로토콜 점검]`을 남기고 그래프·`packet`(통계)에서 빼며 HEX CSV에만 쓴다(decoded CSV도 안 씀). CSV 가져오기도 같은 규칙으로 그 줄을 건너뛴다. `acqStatus`가 없는 예전 패킷은 점검하지 않는다.
+- 신규 형식 PIEZO(`acqStatus` 있음, MCP33131D)는 escape를 풀지 않는다(RAW signed int16). 예전 PIEZO만 7D5E/7D5D를 푼다. 로그에 온도(`piezotempr`, `mcutempr`, 0.1도 단위 원본)를 붙이고 CSV에도 남긴다.
 - **보낼 JSON / 현재 retain**(2026-11-27, `static/monitor-json.js`). 전에는 '전송 JSON' 칸 하나에 방금 보낸 JSON과, MAC 하나를 고르면 1초마다 그 MAC의 retain 값이 번갈아 보였다. 탭 두 개로 나눴다.
   - **보낼 JSON**(고칠 수 있음): 위 칸(종류·주기·Fs+N·센서 타입·G Range·게인)을 바꾸면 서버가 '설정 적용'으로 보낼 JSON을 만들어 채운다(`POST /api/monitor/command/preview`, 실제 전송과 같은 함수). 칸 값이 잘못되면 이유가 보인다. 센서 타입 0이면 '설정 적용은 STOP 3단계로 간다'는 안내.
   - 직접 고치면 '직접 고친 내용'으로 표시하고, 그 뒤로는 칸을 바꿔도 덮어쓰지 않는다('칸 값으로 다시 채우기'로 되돌림). 입력하는 동안 JSON 형식·객체 여부·1024바이트(CR 포함)를 검사하고, 잘못되면 빨간 안내와 함께 보내기 버튼이 잠긴다.

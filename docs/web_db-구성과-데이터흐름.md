@@ -157,13 +157,15 @@
 
 1. 모니터가 브로커에 붙으면 `V/#`, `D/#`, `S/#`를 고른 QoS(기본 1)로 구독한다.
 2. 측정 JSON이 오면 `decode.py`가 PIEZO, ADXL 축, 초음파를 가른다.
-3. HEX를 샘플 배열로 푼다. PIEZO는 7D escape를 풀고, ADXL은 풀지 않은 signed int16이다.
+3. 진동은 신규 프로토콜 점검을 한다(수신기 V070, `decode.inspect_vibration_protocol`, 2026-12-11). `acqStatus`가 OK가 아니거나 HEX 길이가 `numofsample × 4`가 아니면
+   `[프로토콜 점검]` 로그를 남기고 HEX CSV에만 쓴 뒤 끝낸다(그래프·decoded CSV·`packet` 제외). `acqStatus`가 없는 예전 패킷은 점검하지 않는다.
+3-1. HEX를 샘플 배열로 푼다. 예전 PIEZO(`acqStatus` 없음)는 7D escape를 풀고, 신규 PIEZO(`acqStatus` 있음)와 ADXL은 풀지 않은 signed int16이다.
 4. 같은 패킷을 두 곳에 넣는다.
    - CSV가 켜져 있으면 `save_csv.py`가 연결 폴더에 한 줄씩 쓴다. ADXL의 `packet_no`는 X/Y/Z가 같이 쓰는 세트 번호다
      (아래 "CSV packet_no" 참고). PIEZO·초음파는 파일마다 1부터 센 행 번호다.
      열은 수신기 V057과 같다: `packet_no, received_at, source, dvicMacAddr, gwMacAddr, sensor_type, axis, seq, tick,
-     batteryRmin, samplerate, numofsample, payload_bytes, acqStatus, apSsid, apRssi` 뒤에 HEX(`sensorData_bytes, sensorData_hex`)
-     또는 decoded 열. `acqStatus`·`apSsid`·`apRssi`는 받은 JSON 값 그대로(없으면 빈 칸)이고 2026-11-20부터 있다. DB에는 넣지 않는다.
+     batteryRmin, samplerate, numofsample, payload_bytes, acqStatus, apSsid, apRssi, piezotempr, mcutempr` 뒤에 HEX(`sensorData_bytes, sensorData_hex`)
+     또는 decoded 열. `acqStatus`·`apSsid`·`apRssi`는 받은 JSON 값 그대로(없으면 빈 칸)이고 2026-11-20부터 있다. `piezotempr`·`mcutempr`(온도)는 2026-12-11부터(수신기 V070과 같음). DB에는 넣지 않는다.
      CSV를 열 때(`load_file.copy_status_metadata`)는 값이 있는 열만 패킷에 넣어 그대로 송신한다(발생기 v070과 같음).
    - `store.save_packet`이 `packet` 테이블에 같은 원본을 넣는다. 여기서 FFT나 SRSS는 계산하지 않는다.
 5. ADXL은 seq 상위 4비트가 축, 하위 4비트가 증가 번호다. `10`, `21`, `32`처럼 이어지면 같은 `set_no`다.
@@ -194,22 +196,24 @@
 
 ## 센서 설정 명령
 
-수신 화면의 버튼은 `POST /api/monitor/command` → `_sensor_config`가 JSON을 만들고 → `publish_config`(STOP은 `stop_to_normal`)가 `S/{MAC}`로 보낸다. 규칙은 수신기 V057 '모드 A command'와 같다(2026-11-20 맞춤).
+수신 화면의 버튼은 `POST /api/monitor/command` → `_sensor_config`가 JSON을 만들고 → `publish_config`(STOP은 `stop_to_normal`)가 `S/{MAC}`로 보낸다. 규칙은 수신기 V070 '모드 A command'와 같다(2026-12-11 `web_mqtt`를 합쳐 맞춤, 전에는 V057·V063). 초음파는 `ultrasonic_config`가 MODE 명령을 만든다.
 
 | 버튼 | SENSORTYPE | QoS | retain | 내용 |
 | --- | --- | --- | --- | --- |
 | 설정 적용 | 고른 값(1 PIEZO normal, 2 MEMS normal, 3·4 collection) | 1 | O | 주기, Fs+N, PIEZO는 `PIEZO_GAIN`, MEMS는 `MEMS_G_RANGE`(2/4/8/16 → 0/1/2/3) |
-| START | 센서 타입 칸에서 고른 값 그대로 (수신기 V057과 같음. collection으로 시작하려면 3 또는 4를 고른다) | 1 | O | 설정 적용과 같은 항목 |
+| START | 센서 타입 칸에서 고른 값 그대로 (V070. collection으로 시작하려면 3 또는 4를 고른다) | 1 | O | 설정 적용과 같은 항목 |
+| 설정 적용(초음파) | 없음. `MODE` 0 운영(주기 60초 이상) / 1 수집(`COMMPATH` 0·1) | 1 | O | MAC 1대만. MODE 2(시리얼 전용)는 보내지 않음. START·STOP 없음 |
 | STOP | 0 → (retain 삭제) → normal | 1 | O | 아래 "STOP 3단계" |
 | 현재 설정 조회 | 없음 | 구독 QoS | X | `{"CONFIG":"?"}`. MAC 1개만 |
 
-- `COMMPATH`는 항상 `0`이다. `MEMS_SAMPLE_RATE`는 `0x`를 뺀 코드(`08`~`0F`)다.
+- 센서 타입 0과 종류에 맞지 않는 값(PIEZO에 2/4, ADXL에 1/3)은 설정 적용·START 모두 400(`checked_sensor_type`). 0은 STOP 버튼을 쓴다.
+- 진동의 `COMMPATH`는 항상 `0`이다. `MEMS_SAMPLE_RATE`는 `0x`를 뺀 코드(`08`~`0F`)다.
 - 본문은 JSON만 보낸다. 끝에 CR이나 LF를 붙이지 않는다(V057: CR은 시리얼 전용. 웹은 11-20 전에 `\r\n`을 붙였다).
 - JSON이 CR 포함 1024바이트를 넘으면 보내지 않는다(`command_text`).
 - retain이라 센서가 나중에 붙어도 마지막 설정을 받는다.
 - 측정 주기는 0 이상의 정수만 받는다. 빈칸·소수·음수는 400.
 - 여러 MAC 중 일부 전송이 실패해도 나머지는 보내고, 끝에 실패 목록을 오류로 알린다(V057과 같음).
-- 설정 적용·START는 PUBACK을 기다리지 않는다(보내기 요청 rc만 본다, V057과 같음).
+- 설정 적용·START도 PUBACK을 10초(`PUBACK_TIMEOUT_S`)까지 기다리고, 오지 않으면 그 MAC은 실패로 센다(V070, 2026-12-11. 전에는 rc만 봤다). PUBACK은 브로커가 받았다는 뜻이지 센서 적용 확인이 아니다.
 - 연결된 상태에서만 보낼 수 있다. 끊겨 있으면 `먼저 MQTT에 연결하세요`가 나온다.
 
 ### STOP 3단계

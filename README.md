@@ -6,8 +6,7 @@
 
 | 폴더                    | 역할                                                                                | 상태                  |
 | ----------------------- | ----------------------------------------------------------------------------------- | --------------------- |
-| `web_db/`               | 센서 웹 서버(진동 + 초음파)                                                         | 운영 중               |
-| `web_mqtt/`             | `web_db` 복사본. 수신기 V070의 retain 명령·수신 규칙을 반영한 시험판                | 시험 중(운영 반영 전) |
+| `web_db/`               | 센서 웹 서버(진동 + 초음파). 센서 명령·수신 규칙은 수신기 V070과 같다(2026-12-11 `web_mqtt`를 합치고 지움) | 운영 중               |
 | `web_ultrasonic/`       | 초음파 전용 웹. AI 진단모델(학습·테스트·실시간 자동 추론), 추정 dB SPL, 초음파 통계 | 개발 중               |
 | `ai_server/`            | AI 판정 서버(초음파 + 진동 + 진단 실험)                                             |                       |
 | `ai_server_ultrasonic/` | 초음파만 남긴 가벼운 AI 판정 서버(`web_ultrasonic`이 씀)                            |                       |
@@ -22,23 +21,12 @@
 | `server.py`                                              | 진입점 (`uvicorn web_db.server:app`)                                                           |
 | `src/`                                                   | 서버 코드 (MQTT 수신·CSV/DB 저장·통계·API)                                                     |
 | `front/`                                                 | 화면 (센서 현황, 수신 모니터, 데이터 분석, 통계, 설정)                                         |
-| `requirements.txt`                                       | 웹 서버 패키지 (Docker 이미지도 이것만 설치. `web_mqtt`·`web_ultrasonic`도 같은 패키지로 돈다) |
+| `requirements.txt`                                       | 웹 서버 패키지 (Docker 이미지도 이것만 설치. `web_ultrasonic`도 같은 패키지로 돈다) |
 | `Dockerfile`                                             | 웹 이미지 (빌드 기준 폴더는 저장소 루트, 아래 3 참고)                                          |
 | `mems_lsb_scale.json`, `mems_frequency_sensitivity.json` | MEMS 1 LSB당 g, 주파수·감도 보정                                                               |
 | `sensor.sqlite`, `site_files/`                           | 로컬 실행 때 DB, 평면도·센서 사진 (git에 안 올림)                                              |
 
 MEMS 보정 JSON 두 개는 웹이 읽고 쓰는 파일이다. 로컬 실행 때는 여기 있는 파일을 쓰고, Docker에서는 `/data`의 파일을 쓴다(없으면 이 파일이 기본값).
-
-### `web_mqtt/` — 수신기 V070 반영 시험판 (로컬 8082)
-
-`web_db`와 구조가 같다(`server.py`, `src/`, `front/`, `Dockerfile`, `requirements.txt`). 다른 점은 아래와 같다.
-
-- **센서 명령:** 수신기 V070 기준의 retain 명령을 보낸다.
-  - 대상 MAC 1대, QoS 1, PUBACK 대기
-  - START는 고른 종류만 보낸다.
-  - 초음파는 MODE 0/1
-- **수신 규칙:** V070과 같다. acqStatus 검사, 새 PIEZO는 escape를 풀지 않음, 온도를 CSV에 남김.
-- **데이터:** `web_mqtt/sensor.sqlite`, `web_mqtt/site_files/` (git에 안 올림)
 
 ### `web_ultrasonic/` — 초음파 전용 웹 (FastAPI + SQLite)
 
@@ -121,11 +109,10 @@ py -3.11 -m venv ai_server_ultrasonic\.venv
 ai_server_ultrasonic\.venv\Scripts\python.exe -m pip install -r ai_server_ultrasonic\requirements.txt
 ```
 
-**웹 서버** (저장소 루트에서. 셋 다 프로세스 하나로만 띄운다 — `--workers`를 늘리지 않는다. MQTT 수신·통계·자동 추론 스레드가 한 프로세스에 있다.)
+**웹 서버** (저장소 루트에서. 둘 다 프로세스 하나로만 띄운다 — `--workers`를 늘리지 않는다. MQTT 수신·통계·자동 추론 스레드가 한 프로세스에 있다.)
 
 ```bat
 .venv\Scripts\python.exe -m uvicorn web_db.server:app --host 0.0.0.0 --port 8081
-.venv\Scripts\python.exe -m uvicorn web_mqtt.server:app --host 127.0.0.1 --port 8082
 .venv\Scripts\python.exe -m uvicorn web_ultrasonic.server:app --host 127.0.0.1 --port 8083
 ```
 
@@ -170,7 +157,6 @@ docker compose up -d --force-recreate
 ```
 
 - 자세한 절차는 [docs/운영-배포-절차.md](docs/운영-배포-절차.md)에 있다.
-- `web_mqtt`에도 `Dockerfile`이 있다.
 
 ### 3.1 초음파 (`web_ultrasonic` + `ai_server_ultrasonic`, 개발 서버)
 
