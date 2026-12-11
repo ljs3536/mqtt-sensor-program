@@ -40,7 +40,7 @@ COPY web_ultrasonic ./web_ultrasonic
 # (.dockerignore가 web_ultrasonic/models/ 안에서 이 두 파일만 들여보낸다.)
 COPY web_ultrasonic/models/default.ckpt web_ultrasonic/models/default_prototype.npy ./web_ultrasonic/default_model/
 
-# 시작 스크립트(web_db·web_mqtt와 공용): 수신 CSV 폴더 주인으로 사용자를 바꿔 실행한다.
+# 시작 스크립트(web_db와 공용): 수신 CSV 폴더 주인으로 사용자를 바꿔 실행한다.
 # Windows에서 받아도 되게 줄 끝 CR을 지운다.
 COPY docker/entrypoint.sh /usr/local/bin/sensor-entrypoint
 RUN sed -i 's/\r$//' /usr/local/bin/sensor-entrypoint \

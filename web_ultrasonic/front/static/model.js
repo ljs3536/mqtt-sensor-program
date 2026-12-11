@@ -621,7 +621,10 @@ function finishTrain(m, message) {
     setLine($("trainResult"), "");
     $("trainDone").hidden = false;
     $("trainDone").innerHTML = `<b>'${esc(m.name)}'</b> 생성 완료 (${fmtSec(m.train_seconds)}${m.train_estimate ? `, 예상 ${fmtSec(m.train_estimate)}` : ""})<br>` +
-      `학습 ${m.sample_count}건 · 점수 최소 ${fmt(m.score_min)} · 평균 ${fmt(m.score_mean)} · 최대 ${fmt(m.score_max)}<br>임계치 ${fmt(m.threshold)} (학습 점수 최댓값)`;
+      // 2026-12-10: 새 AI 서버는 검증 점수(학습에 안 쓴 데이터)로 임계치를 정한다. params.val_count가 있으면 그 방식.
+      (m.params && m.params.val_count != null
+        ? `학습 ${m.params.train_count}건 · 검증 ${m.params.val_count}건 · 검증 점수 최소 ${fmt(m.score_min)} · 평균 ${fmt(m.score_mean)} · 최대 ${fmt(m.score_max)}<br>임계치 ${fmt(m.threshold)} (검증 점수 기준: 최댓값×1.3, 평균+6σ 중 큰 값)`
+        : `학습 ${m.sample_count}건 · 점수 최소 ${fmt(m.score_min)} · 평균 ${fmt(m.score_mean)} · 최대 ${fmt(m.score_max)}<br>임계치 ${fmt(m.threshold)} (학습 점수 최댓값)`);
     $("trainFoot").hidden = true;
     $("trainAfter").hidden = false;
     $("modelName").value = "";

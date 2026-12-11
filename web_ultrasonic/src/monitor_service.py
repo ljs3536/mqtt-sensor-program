@@ -55,7 +55,7 @@ def command_text(payload):
 
 
 # 초음파 MODE 명령(2026-12-02 web_ultrasonic, 수신기 V070 _build_ultrasonic_retain · 패킷 규격 '초음파 신규').
-# web_mqtt의 ultrasonic_config와 같다.
+# web_db의 ultrasonic_config와 같다(2026-12-11 web_mqtt를 web_db에 합침).
 # - MODE 0 운영: {"MODE":0,"SENSING_PERIOD":"600"}. 주기는 60초(1분) 이상만.
 # - MODE 1 데이터 수집: {"MODE":1,"COMMPATH":"0","SENSING_PERIOD":"0"}. COMMPATH 0 = MQTT, 1 = MQTT + 시리얼.
 # - MODE 2 시리얼 전용: 규격에 "모니터링용 전용, 서버에서는 나오면 안 됨"이라 웹(서버)은 만들지 않는다.

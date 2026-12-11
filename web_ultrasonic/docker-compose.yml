@@ -10,7 +10,7 @@
 #   ./sensor_web_ultrasonic/                 DB(sensor.sqlite), site_files/(평면도·센서 사진)
 #   ./sensor_web_ultrasonic/data_csv_web/    수신 CSV
 #   ./sensor_web_ultrasonic/models/          진단모델 파일. 웹과 AI 서버가 같은 경로(/data/models)로 같이 본다.
-# web_db·web_mqtt(sensor-web, ./sensor_web_db, 포트 8060)와 폴더·컨테이너 이름·포트가 겹치지 않으므로
+# web_db(sensor-web, ./sensor_web_db, 포트 8060)와 폴더·컨테이너 이름·포트가 겹치지 않으므로
 # 같은 서버, 같은 폴더에 함께 둬도 된다.
 #
 # 포트: 웹만 서버 밖으로 연다(8083). 바꾸려면 "8083:8083"의 앞쪽(서버 쪽)만 고친다.

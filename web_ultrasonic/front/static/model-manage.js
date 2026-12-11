@@ -129,8 +129,10 @@
     ];
     if (!m.is_default) {
       rows.push(["학습 설정", `${esc(p.model_type || "CNN")} · 학습률 ${esc(p.lr)} · Support ${esc(p.support)} · Query ${esc(p.query)} · 필터 ${esc(p.filters)} · 반복 ${esc(p.epochs)}`]);
-      rows.push(["학습 데이터", `${m.sample_count}건${m.train_first_at ? ` · ${when(m.train_first_at)} ~ ${when(m.train_last_at)}` : ""}${m.train_found < m.sample_count ? ` (원본 ${m.sample_count - m.train_found}건 없음)` : ""}`]);
-      rows.push(["학습 점수", `최소 ${fmt(m.score_min)} · 평균 ${fmt(m.score_mean)} · 최대 ${fmt(m.score_max)}`]);
+      const split = p.val_count != null ? ` (학습 ${p.train_count} · 검증 ${p.val_count})` : "";
+      rows.push(["학습 데이터", `${m.sample_count}건${split}${m.train_first_at ? ` · ${when(m.train_first_at)} ~ ${when(m.train_last_at)}` : ""}${m.train_found < m.sample_count ? ` (원본 ${m.sample_count - m.train_found}건 없음)` : ""}`]);
+      rows.push([scoreLabel(m), `최소 ${fmt(m.score_min)} · 평균 ${fmt(m.score_mean)} · 최대 ${fmt(m.score_max)}` +
+        (p.auto_threshold != null ? ` · 자동 임계치 ${fmt(p.auto_threshold)}` : "")]);
     }
     rows.push(["생성", `${when(m.created_at)}${m.trained_at ? ` · 학습 완료 ${when(m.trained_at)}` : ""}` +
       (m.train_seconds ? ` · 학습 ${fmtSec(m.train_seconds)}${m.train_estimate ? `(예상 ${fmtSec(m.train_estimate)})` : ""}` : "")]);
@@ -150,7 +152,7 @@
     $("mmThreshold").value = m.threshold == null ? "" : Number(m.threshold).toFixed(4);
     $("mmThreshold").disabled = m.status !== "ready";
     $("mmSaveThreshold").disabled = m.status !== "ready";
-    $("mmFromMax").disabled = m.score_max == null;
+    $("mmFromMax").disabled = autoThreshold(m) == null;
     $("mmGoTest").disabled = m.status !== "ready";
     $("mmTrainData").hidden = !!m.is_default;
     $("mmDelete").disabled = !!m.is_default;
@@ -191,7 +193,19 @@
     result(`${deviceName(mac)}: 실시간 자동 추론 모델 '${data.model_name}'`, "ok");
   }
 
-  /** 학습 점수 분포(계단선) + 임계치 세로선. 점수가 없으면 그래프를 숨긴다. */
+  /** 점수 이름. 2026-12-10부터 AI 서버는 학습에 안 쓴 검증 데이터의 점수를 준다(params.val_count가 있으면 그 방식).
+   *  그 전에 만든 모델은 학습 데이터 자신의 점수다. */
+  function scoreLabel(m) {
+    return m && m.params && m.params.val_count != null ? "검증 점수" : "학습 점수";
+  }
+  /** '자동 계산값' 버튼 값: 학습 때 계산한 임계치(params.auto_threshold). 예전 모델은 학습 점수 최댓값(그때의 자동 임계치). */
+  function autoThreshold(m) {
+    if (!m) return null;
+    if (m.params && m.params.auto_threshold != null) return Number(m.params.auto_threshold);
+    return m.score_max == null ? null : Number(m.score_max);
+  }
+
+  /** 점수 분포(계단선) + 임계치 세로선. 점수가 없으면 그래프를 숨긴다. */
   function drawScores() {
     const m = state.detail;
     const scores = (m && m.train_scores) || [];
@@ -212,12 +226,12 @@
     scores.forEach((s) => { counts[Math.min(bins - 1, Math.floor((s - lo) / width))] += 1; });
     const hist = [];
     counts.forEach((c, i) => { hist.push({ x: lo + i * width, y: c }); hist.push({ x: lo + (i + 1) * width, y: c }); });
-    plot.data.datasets = [{ label: "학습 데이터 수", borderColor: "#1f77b4", backgroundColor: "rgba(31,119,180,0.18)", fill: true, data: hist }];
+    plot.data.datasets = [{ label: scoreLabel(m) === "검증 점수" ? "검증 데이터 수" : "학습 데이터 수", borderColor: "#1f77b4", backgroundColor: "rgba(31,119,180,0.18)", fill: true, data: hist }];
     if (Number.isFinite(threshold) && $("mmThreshold").value !== "") {
       plot.data.datasets.push({ label: `임계치 ${threshold.toFixed(4)}`, borderColor: "#dc2626", borderDash: [6, 4], borderWidth: 2,
         data: [{ x: threshold, y: 0 }, { x: threshold, y: Math.max(...counts) }] });
     }
-    $("mmScoreNote").textContent = `학습 점수 분포 ${scores.length}개 · 빨간 선 = 임계치(오른쪽이면 이상). 칸을 고치면 저장 전에도 선이 움직입니다.`;
+    $("mmScoreNote").textContent = `${scoreLabel(m)} 분포 ${scores.length}개 · 빨간 선 = 임계치(오른쪽이면 이상). 칸을 고치면 저장 전에도 선이 움직입니다.`;
     GraphView.clearPin(plot);
     try { plot.resetZoom("none"); } catch (_error) { /* zoom 플러그인 준비 전 */ }
     plot.resize();
@@ -225,7 +239,8 @@
   }
   $("mmThreshold").addEventListener("input", drawScores);
   $("mmFromMax").onclick = () => {
-    if (state.detail && state.detail.score_max != null) $("mmThreshold").value = Number(state.detail.score_max).toFixed(4);
+    const value = autoThreshold(state.detail);
+    if (value != null) $("mmThreshold").value = value.toFixed(4);
     drawScores();
   };
   async function saveThreshold() {

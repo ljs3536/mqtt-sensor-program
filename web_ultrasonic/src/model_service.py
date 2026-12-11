@@ -2,7 +2,9 @@
 
 화면은 front/model.html(/model, 메뉴 '진단모델')과 front/settings.html(/settings). 계산은 AI 서버(ai_server_ultrasonic)가 한다.
     학습: POST {AI}/update  {location, sensorData: ["v|v|…", …], saveUrl, nFilters, nSupport, nQuery, lr, epochs}
-          → {ok, scores[], min, max, mean}. 모델 파일 {saveUrl}/{location}.ckpt, {location}_prototype.npy
+          → {ok, scores[], min, max, mean, std, threshold, trainCount, valCount}. 모델 파일 {saveUrl}/{location}.ckpt, {location}_prototype.npy
+          2026-12-10(LDMS와 같음): 고른 데이터에서 검증용(20%, 4~50건)을 떼어 학습에 쓰지 않고, scores·min·max·mean은
+          그 검증 점수, threshold = max(검증 최댓값×1.3, 검증 평균+6σ, 99.9% 지점×1.3). 최소 5건(LDMS는 3건).
     추론: POST {AI}/infer   {location, sensorData: "v|v|…", url}  → {ok, score}
     취소: POST {AI}/update/cancel {location} → {ok, cancelled}  (2026-12-04, 학습 프로세스를 끝낸다)
 - 학습은 백그라운드 작업이다(2026-12-04). POST /api/model/train은 바로 돌아오고, 화면이 상태를 묻는다.
@@ -56,6 +58,10 @@ INFER_TIMEOUT_S = 120
 # support + 2×query 건씩 뽑아 쓴다. 2026-12-04 실측: 20건·100건·500건 모두 약 8초).
 # 요청 크기(500건 ≈ 2 MB)·학습 데이터 연결 행 수를 묶어 두는 안전장치다.
 MAX_TRAIN_PACKETS = 500
+# 학습 데이터 하한(2026-12-10). AI 서버가 고른 데이터에서 검증용을 떼어 임계치를 정한다. 5건이면 학습 3 + 검증 2.
+# LDMS는 3건(학습 2)이지만 실데이터 시험에서 학습용 2건은 16번 중 4번 모델 값이 NaN이 되어 실패해 5건으로 올렸다(AI 서버와 같은 값).
+# 건수가 적을수록 임계치가 크게 흔들리므로(5~8건 시험에서 0.3~3.8), 몇 건을 고를지는 담당자 판단에 맡기되 여러 날치를 권한다.
+MIN_TRAIN_PACKETS = 5
 
 # 학습 예상 시간 = (BASE + epochs × PER_EPOCH × (배치/REF_BATCH)^BATCH_EXP × (filters/REF_FILTERS)^FILTER_EXP) × 보정
 #   배치 = support + 2×query (정상 support + 정상 query + 가짜 이상 query)
@@ -244,7 +250,12 @@ class ModelService:
         """모델 파일 두 개를 지운다(없으면 넘어감). 기본 모델 파일은 절대 지우지 않는다."""
         if not file_key or file_key == DEFAULT_MODEL_KEY:
             return
-        for path in self._files(file_key):
+        paths = list(self._files(file_key))
+        # 2026-12-10 AI 서버는 임시 파일(.{이름}.{임의}.tmp)에 쓴 뒤 바꿔치기한다(model_io). 저장 도중 취소·시간 초과로
+        # 워커가 끝나면 임시 파일이 남을 수 있어 함께 지운다.
+        for target in self._files(file_key):
+            paths.extend(self.model_dir.glob(f".{target.name}.*.tmp"))
+        for path in paths:
             try:
                 path.unlink()
             except FileNotFoundError:
@@ -755,6 +766,10 @@ class ModelService:
             raise ValueError("학습에 쓸 수신 데이터를 체크하세요")
         if len(ids) > MAX_TRAIN_PACKETS:
             raise ValueError(f"학습 데이터는 {MAX_TRAIN_PACKETS}건까지입니다")
+        # 2026-12-10: AI 서버가 학습 3건 + 검증 2건 이상을 요구한다(최소 5건). AI 서버까지 가기 전에 알린다.
+        if len(ids) < MIN_TRAIN_PACKETS:
+            raise ValueError(f"임계치를 정하려면 정상 데이터가 최소 {MIN_TRAIN_PACKETS}건 필요합니다(현재 {len(ids)}건). "
+                             "여러 날에 걸친 정상 데이터를 고를수록 임계치가 안정적입니다")
         try:
             lr = float(body.get("lr", DEFAULT_PARAMS["lr"]))
         except (TypeError, ValueError):
@@ -853,15 +868,31 @@ class ModelService:
                 self._emit_log(f"모델 학습 실패: '{job['name']}': {error}")
                 return
 
-            threshold = float(result.get("max"))
-            # 학습 점수 목록은 분포 그래프용으로 남긴다(최대 2000개, 소수 6자리).
+            # 2026-12-10 AI 서버가 LDMS처럼 검증 분리로 바뀌었다. 고른 데이터에서 검증용(20%, 4~50건)을 떼어 학습에 쓰지 않고,
+            # 그 검증 점수로 계산한 임계치를 threshold로 준다(검증 최댓값×1.3, 평균+6σ 중 큰 값).
+            # scores·min·max·mean도 검증 점수다. threshold가 없으면 예전 AI 서버(학습 점수 최댓값 = 임계치)다.
+            if result.get("threshold") is not None:
+                threshold = float(result["threshold"])
+                basis = "validation"
+            else:
+                threshold = float(result.get("max"))
+                basis = "train_max"
+            # 점수 목록은 분포 그래프용으로 남긴다(최대 2000개, 소수 6자리).
             scores = [round(float(s), 6) for s in (result.get("scores") or []) if np.isfinite(float(s))][:2000]
+            # 학습/검증 건수와 자동 계산 임계치는 params에 함께 남긴다(표를 바꾸지 않음). 화면이 '검증 점수'·'자동 계산값'에 쓴다.
+            extra = {"threshold_basis": basis, "auto_threshold": threshold}
+            if result.get("trainCount") is not None:
+                extra.update(train_count=int(result["trainCount"]), val_count=int(result.get("valCount") or 0))
             with self.store.lock:
+                row = self.store._conn.execute("SELECT params FROM ai_model WHERE id = ?", (model_id,)).fetchone()
+                params = json.loads((row["params"] if row else "") or "{}")
+                params.update(extra)
                 self.store._conn.execute(
                     """UPDATE ai_model SET status = 'ready', error = '', score_min = ?, score_max = ?, score_mean = ?,
-                       threshold = ?, trained_at = ?, train_scores = ?, train_seconds = ? WHERE id = ? AND status = 'training'""",
-                    (float(result.get("min")), threshold, float(result.get("mean")), threshold, _now(),
-                     json.dumps(scores), round(seconds, 1), model_id),
+                       threshold = ?, trained_at = ?, train_scores = ?, train_seconds = ?, params = ?
+                       WHERE id = ? AND status = 'training'""",
+                    (float(result.get("min")), float(result.get("max")), float(result.get("mean")), threshold, _now(),
+                     json.dumps(scores), round(seconds, 1), json.dumps(params), model_id),
                 )
                 done =self.store._conn.execute("SELECT status FROM ai_model WHERE id = ?", (model_id,)).fetchone()
                 self.store._conn.commit()
