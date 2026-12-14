@@ -11,8 +11,8 @@
         document.documentElement.setAttribute("data-theme", theme);
       })();
     </script>
-    <link rel="stylesheet" href="/static/style.css?v=40" />
-    <link rel="stylesheet" href="/static/theme.css?v=17" />
+    <link rel="stylesheet" href="/static/style.css?v=41" />
+    <link rel="stylesheet" href="/static/theme.css?v=18" />
   </head>
   <body>
     <header>
@@ -74,7 +74,7 @@
       </section>
 
       <div class="mon-grid">
-        <!-- 수신 MAC: 들어온 MAC을 칩으로 보여 준다(마지막 배터리·RSSI 포함). 체크한 MAC 전체가 명령 대상이다. -->
+        <!-- 수신 MAC: 들어온 MAC을 칩으로 보여 준다. 체크한 MAC 전체가 명령 대상이다. -->
         <section class="card mon-macs">
           <div class="mon-title">
             <h2>수신 MAC <small>dvicMacAddr</small></h2>
@@ -91,7 +91,7 @@
           <div id="macs" class="macs"></div>
           <p class="hint">
             MAC을 누르면 그 센서의 스펙트럼을 그리고, 체크한 MAC 전체가 센서 명령
-            대상입니다. 배터리(0~100)·RSSI는 그 MAC이 마지막으로 보낸 값입니다.
+            대상입니다.
           </p>
         </section>
 
@@ -329,19 +329,25 @@
         </div>
       </section>
 
-      <section class="card">
-        <div class="between">
-          <h2>시스템 로그</h2>
-          <button type="button" class="secondary" id="clearLog">
-            로그 지우기
-          </button>
-        </div>
-        <p class="hint">
-          최근 200줄만 남습니다. 더 오래되면 앞줄부터 지워집니다.
-        </p>
-        <pre id="log"></pre>
-      </section>
     </main>
+
+    <!--
+      시스템 로그: 화면 위에 떠 있는 작은 창(스크롤 위치와 상관없이 MAC 현황과 함께 본다).
+      - 제목 줄을 끌면 이동, 오른쪽 아래 모서리를 끌면 크기 조절, '접기'(또는 제목 줄 두 번 클릭)로 제목 줄만 남긴다.
+      - 접으면 제목 줄에 마지막 로그 한 줄을 보인다. 위치·크기·접힘은 브라우저(localStorage)에 기억한다.
+    -->
+    <section class="card log-float" id="logPanel" aria-label="시스템 로그">
+      <div class="log-float-head" id="logHead" title="끌어서 이동 · 두 번 클릭하면 접기/펴기">
+        <strong>시스템 로그</strong>
+        <span class="log-float-last" id="logLast"></span>
+        <span class="log-float-tools">
+          <button type="button" class="secondary" id="clearLog">지우기</button>
+          <button type="button" class="secondary" id="logToggle" aria-expanded="true">접기</button>
+        </span>
+      </div>
+      <pre id="log"></pre>
+      <p class="hint log-float-hint">최근 200줄만 남습니다. 더 오래되면 앞줄부터 지워집니다.</p>
+    </section>
     <script src="/static/chart.umd.min.js"></script>
     <script src="/static/hammer.min.js"></script>
     <script src="/static/chartjs-plugin-zoom.min.js"></script>
@@ -349,6 +355,6 @@
     <script src="/static/graph.js?v=21"></script>
     <script src="/static/theme.js?v=5"></script>
     <script src="/static/ultrasonic-db.js?v=5"></script>
-    <script src="/static/monitor.js?v=36"></script>
+    <script src="/static/monitor.js?v=37"></script>
   </body>
 </html>

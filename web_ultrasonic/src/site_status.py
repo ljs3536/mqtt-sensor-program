@@ -209,6 +209,9 @@ def build_status(rows, receiver, now=None):
             "battery": row.get("last_battery") or "",
             "battery_level": battery,
             "battery_state": battery_flag,
+            # 마지막 패킷의 AP 신호 세기(apRssi, 보통 dBm 음수)와 AP 이름(apSsid). 받은 그대로, 없으면 "".
+            "rssi": row.get("last_rssi") or "",
+            "ssid": row.get("last_ssid") or "",
             "link": link,
             "link_text": LINK_TEXT[link],
             "link_group": LINK_GROUP[link],

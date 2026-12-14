@@ -448,7 +448,7 @@ class SiteMixin:
         with self.lock:
             devices = self._conn.execute(
                 """
-                SELECT d.mac, d.display_name, d.last_at, d.last_sensor, d.last_battery,
+                SELECT d.mac, d.display_name, d.last_at, d.last_sensor, d.last_battery, d.last_rssi, d.last_ssid,
                        c.payload AS config, c.updated_at AS config_at, c.action AS config_action,
                        i.score AS ai_score, i.threshold AS ai_threshold, i.anomaly AS ai_anomaly,
                        i.created_at AS ai_at, p.received_at AS ai_packet_at, m.name AS ai_model

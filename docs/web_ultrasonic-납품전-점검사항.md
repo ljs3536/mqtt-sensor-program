@@ -65,7 +65,7 @@
 - **대상:** `web_ultrasonic/src/site_status.py:31-32`, `web_ultrasonic/src/model_service.py:63, 95`, `web_ultrasonic/front/settings.html:345-366`
 - **조치:**
   - [x] `settings.html`에 기본 모델 초기 임계치(`0.01`)는 시작값이므로 추론 테스트 후 조정하거나 센서별 전용 모델을 생성·적용하라는 안내 문구 추가.
-  - [x] 센서가 `batteryRmin`(0~10)을 보내게 되어 고정값(`BATTERY_DISPLAY_FIXED`)을 없애고 받은 값을 ×10 해 0~100으로 표시(`site_status.battery_percent`, 부족 기준 30). 센서 현황과 수신 모니터 MAC 칩이 같은 규칙을 쓴다.
+  - [x] 센서가 `batteryRmin`(0~10)을 보내게 되어 고정값(`BATTERY_DISPLAY_FIXED`)을 없애고 받은 값을 ×10 해 0~100으로 표시(`site_status.battery_percent`, 부족 기준 30). 센서 현황 목록·상세 카드에 보이고, 상세 카드에는 마지막 `apRssi`·`apSsid`도 함께 보인다.
   - [ ] 현장 센서가 실제로 0~10 값을 보내는지 수신 모니터 로그(`batteryRmin=`)로 확인. 지금까지 저장된 패킷은 모두 `0`이라, 펌웨어 반영 전 센서는 '0 · 배터리 부족'으로 보인다.
 
 ---

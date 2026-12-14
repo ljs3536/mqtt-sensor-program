@@ -24,7 +24,6 @@ from web_ultrasonic.src import core as mon
 from web_ultrasonic.src import ultrasonic_db
 from web_ultrasonic.src.mqtt_util import mqtt_client
 from web_ultrasonic.src.save_csv import CsvWriter
-from web_ultrasonic.src.site_status import battery_percent
 from web_ultrasonic.src.view_pack import _envelope_index, _take
 
 # 센서 명령: S/{MAC}에 QoS 1, retain. 본문은 JSON만(CR 없음, MQTT는 JSON만 보내기로 2026-12-01 결정).
@@ -145,7 +144,7 @@ class MonitorService:
         self.messages = 0
         self.records = {}          # MAC → 최신 스펙트럼 {"x": kHz, "y": M, "received_at"}
         self.devices = []          # 받은 MAC(초음파 + S/ 설정만 받은 MAC)
-        self.device_stats = {}     # MAC → {"count", "last", "battery", "battery_pct", "rssi", "ssid"} (마지막 패킷 기준)
+        self.device_stats = {}     # MAC → {"count", "last"}
         self.latest_device = ""
         self.configs = {}
         # 화면 '현재 retain' 탭(2026-12-03): MAC → {"state": "present"|"deleted", "at": 시각, "how": 어떻게 알았는지}.
@@ -245,12 +244,6 @@ class MonitorService:
         stat = self.device_stats.setdefault(device_id, {"count": 0, "last": ""})
         stat["count"] += 1
         stat["last"] = now.strftime("%m-%d %H:%M:%S")
-        # 수신 MAC 칩에 보일 마지막 배터리·신호 세기. 배터리는 센서 값 0~10을 ×10 한 0~100(센서 현황과 같은 규칙).
-        raw_battery = obj.get("batteryRmin")
-        stat["battery"] = "" if raw_battery is None else str(raw_battery)
-        stat["battery_pct"] = battery_percent(raw_battery)
-        stat["rssi"] = "" if obj.get("apRssi") is None else str(obj.get("apRssi"))
-        stat["ssid"] = "" if obj.get("apSsid") is None else str(obj.get("apSsid"))
         self.latest_device = device_id
         self._save(obj, device_id, sensor_hex, samples, meta, now)
         peak = int(np.argmax(samples))

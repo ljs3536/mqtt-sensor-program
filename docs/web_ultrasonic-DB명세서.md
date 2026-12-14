@@ -97,6 +97,8 @@ erDiagram
 | `last_battery` | `TEXT` | `NOT NULL DEFAULT ''` | 마지막 배터리 값(`batteryRmin` 원본 그대로) |
 | `last_sensor` | `TEXT` | `NOT NULL DEFAULT ''` | 마지막 센서 종류(`'ULTRASONIC'`, 이름만 등록하고 아직 안 받았으면 `''`) |
 | `last_at` | `TEXT` | `NOT NULL DEFAULT ''` | 마지막 수신 시각 |
+| `last_rssi` | `TEXT` | `NOT NULL DEFAULT ''` | 마지막 AP 신호 세기(`apRssi` 원본 그대로). 기존 DB는 시작할 때 열을 더한다 |
+| `last_ssid` | `TEXT` | `NOT NULL DEFAULT ''` | 마지막 AP 이름(`apSsid` 원본 그대로). 기존 DB는 시작할 때 열을 더한다 |
 
 **목록에 나오는 조건과 자동 추론 조건은 다르다**
 

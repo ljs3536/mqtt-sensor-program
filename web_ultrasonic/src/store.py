@@ -86,7 +86,9 @@ class Store(SiteMixin):
                 last_gw TEXT NOT NULL DEFAULT '',
                 last_battery TEXT NOT NULL DEFAULT '',
                 last_sensor TEXT NOT NULL DEFAULT '',
-                last_at TEXT NOT NULL DEFAULT ''
+                last_at TEXT NOT NULL DEFAULT '',
+                last_rssi TEXT NOT NULL DEFAULT '',
+                last_ssid TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS packet (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -252,6 +254,9 @@ class Store(SiteMixin):
             ("device", "location", "TEXT NOT NULL DEFAULT ''"),
             ("device", "visible", "INTEGER NOT NULL DEFAULT 1"),
             ("device", "active_model_id", "INTEGER"),
+            # 마지막 패킷의 AP 신호 세기(apRssi)·AP 이름(apSsid). 센서 현황 상세에 보인다.
+            ("device", "last_rssi", "TEXT NOT NULL DEFAULT ''"),
+            ("device", "last_ssid", "TEXT NOT NULL DEFAULT ''"),
             ("ai_infer", "source", "TEXT NOT NULL DEFAULT 'auto'"),
             ("ai_model", "train_scores", "TEXT NOT NULL DEFAULT ''"),
             ("ai_model", "train_seconds", "REAL"),
@@ -469,13 +474,16 @@ class Store(SiteMixin):
         with self.transaction() as conn:
             conn.execute(
                 """
-                INSERT INTO device(mac, created_at, updated_at, last_gw, last_battery, last_sensor, last_at)
-                VALUES (?, ?, ?, ?, ?, 'ULTRASONIC', ?)
+                INSERT INTO device(mac, created_at, updated_at, last_gw, last_battery, last_sensor, last_at,
+                                   last_rssi, last_ssid)
+                VALUES (?, ?, ?, ?, ?, 'ULTRASONIC', ?, ?, ?)
                 ON CONFLICT(mac) DO UPDATE SET
                     updated_at=excluded.updated_at, last_gw=excluded.last_gw, last_battery=excluded.last_battery,
-                    last_sensor=excluded.last_sensor, last_at=excluded.last_at
+                    last_sensor=excluded.last_sensor, last_at=excluded.last_at,
+                    last_rssi=excluded.last_rssi, last_ssid=excluded.last_ssid
                 """,
-                (mac, received, received, str(item.get("gw") or ""), str(item.get("battery") or ""), received),
+                (mac, received, received, str(item.get("gw") or ""), str(item.get("battery") or ""), received,
+                 str(item.get("ap_rssi") or ""), str(item.get("ap_ssid") or "")),
             )
             cursor = conn.execute(
                 f"INSERT INTO packet({', '.join(names)}) VALUES ({', '.join('?' for _ in names)})", values

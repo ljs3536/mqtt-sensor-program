@@ -614,6 +614,8 @@
       <dl>
         <dt>마지막 수신</dt><dd>${s.last_at ? `${ago(s.age_s)} <small>${esc(s.last_at.replace("T", " ").slice(0, 19))}</small>` : "-"}</dd>
         <dt>배터리</dt><dd>${batteryHtml(s, true) || "-"}${s.battery_state === "low" ? ' <b class="battery-warn">부족</b>' : ""}</dd>
+        <dt>RSSI</dt><dd title="마지막 패킷의 apRssi(센서가 보낸 값 그대로)">${s.rssi !== "" && s.rssi != null ? esc(s.rssi) : "-"}</dd>
+        <dt>AP</dt><dd title="마지막 패킷의 apSsid(센서가 붙은 AP 이름)">${s.ssid ? esc(s.ssid) : "-"}</dd>
       </dl>
       <details class="card-more"${moreOpen ? " open" : ""}>
         <summary>자세히</summary>

@@ -2,7 +2,7 @@
  * 센서 수신 모니터(web_ultrasonic, 초음파 전용).
  *
  * - 연결: 브로커 연결·해제, CSV 저장, 구독 QoS. 서버는 마지막 연결을 기억해 다시 켜지면 그 주소로 다시 연결한다.
- * - 수신 MAC 칩: 이름·마지막 배터리(0~100)·RSSI·마지막 수신·받은 수. 칩을 누르면 그 MAC 그래프.
+ * - 수신 MAC 칩: 이름·마지막 수신·받은 수. 칩을 누르면 그 MAC 그래프.
  *   체크한 MAC 전체가 명령 대상('전체 선택'·'선택 해제' 버튼).
  * - 센서 명령: 초음파 MODE 0/1(설정 적용, retain) · 현재 설정 조회(CONFIG ?) · retain 삭제. 체크한 MAC마다 보낸다.
  * - 표시 이름 저장.
@@ -314,13 +314,102 @@ $("disconnect").onclick = async () => {
 };
 $("clearLog").onclick = () => fetch("/api/monitor/logs/clear", { method: "POST" }).then(() => refresh()).catch(() => {});
 
+/* ---------------- 시스템 로그 떠 있는 창 ----------------
+ * index.html #logPanel(position: fixed). 제목 줄을 끌어 이동, 모서리로 크기 조절, '접기'/두 번 클릭으로 접기.
+ * 위치·크기·접힘은 localStorage("monitorLogPanel")에 남겨 새로고침해도 그대로 연다.
+ * 창 크기가 줄어 화면 밖으로 나가면 안쪽으로 당긴다(제목 줄이 늘 보이게).
+ */
+const LOG_PANEL_KEY = "monitorLogPanel";
+const logPanel = $("logPanel");
+function loadLogPanel() {
+  try { return JSON.parse(localStorage.getItem(LOG_PANEL_KEY) || "{}") || {}; } catch (error) { return {}; }
+}
+function saveLogPanel(patch) {
+  const next = { ...loadLogPanel(), ...patch };
+  try { localStorage.setItem(LOG_PANEL_KEY, JSON.stringify(next)); } catch (error) { /* 저장 못 해도 동작은 그대로 */ }
+}
+/** left/top을 화면 안으로 자른다. 제목 줄(높이 약 40px)과 창 너비 일부가 늘 보이게 한다. */
+function clampLogPanel(left, top) {
+  const rect = logPanel.getBoundingClientRect();
+  const maxLeft = Math.max(0, window.innerWidth - Math.min(rect.width, window.innerWidth));
+  const maxTop = Math.max(0, window.innerHeight - Math.min(rect.height, 40));
+  return [Math.min(Math.max(0, left), maxLeft), Math.min(Math.max(0, top), maxTop)];
+}
+/** 기억한 left/top으로 옮긴다(right/bottom 기본 배치를 끈다). */
+function placeLogPanel(left, top) {
+  const [x, y] = clampLogPanel(left, top);
+  logPanel.style.left = `${x}px`;
+  logPanel.style.top = `${y}px`;
+  logPanel.style.right = "auto";
+  logPanel.style.bottom = "auto";
+  return [x, y];
+}
+function setLogCollapsed(collapsed, save = true) {
+  logPanel.classList.toggle("collapsed", collapsed);
+  $("logToggle").textContent = collapsed ? "펴기" : "접기";
+  $("logToggle").setAttribute("aria-expanded", collapsed ? "false" : "true");
+  if (save) saveLogPanel({ collapsed });
+  // 펼칠 때 높이가 늘어 화면 밖으로 나가지 않게 다시 자른다.
+  if (logPanel.style.left) placeLogPanel(parseFloat(logPanel.style.left), parseFloat(logPanel.style.top));
+  if (!collapsed) $("log").scrollTop = $("log").scrollHeight;
+}
+(function initLogPanel() {
+  const saved = loadLogPanel();
+  if (saved.width) logPanel.style.width = `${saved.width}px`;
+  if (saved.height) logPanel.style.height = `${saved.height}px`;
+  if (Number.isFinite(saved.left) && Number.isFinite(saved.top)) placeLogPanel(saved.left, saved.top);
+  setLogCollapsed(Boolean(saved.collapsed), false);
+})();
+$("logToggle").onclick = () => setLogCollapsed(!logPanel.classList.contains("collapsed"));
+$("logHead").addEventListener("dblclick", (event) => {
+  if (event.target.closest("button")) return;
+  setLogCollapsed(!logPanel.classList.contains("collapsed"));
+});
+// 제목 줄 끌기(버튼 위에서는 시작하지 않는다). pointer capture로 창 밖으로 빨리 움직여도 놓치지 않는다.
+$("logHead").addEventListener("pointerdown", (event) => {
+  if (event.button !== 0 || event.target.closest("button")) return;
+  const rect = logPanel.getBoundingClientRect();
+  const offsetX = event.clientX - rect.left;
+  const offsetY = event.clientY - rect.top;
+  const head = event.currentTarget;
+  head.setPointerCapture(event.pointerId);
+  logPanel.classList.add("dragging");
+  const move = (e) => placeLogPanel(e.clientX - offsetX, e.clientY - offsetY);
+  const end = () => {
+    head.removeEventListener("pointermove", move);
+    head.removeEventListener("pointerup", end);
+    head.removeEventListener("pointercancel", end);
+    logPanel.classList.remove("dragging");
+    const box = logPanel.getBoundingClientRect();
+    saveLogPanel({ left: Math.round(box.left), top: Math.round(box.top) });
+  };
+  head.addEventListener("pointermove", move);
+  head.addEventListener("pointerup", end);
+  head.addEventListener("pointercancel", end);
+  event.preventDefault();
+});
+// 모서리로 크기를 바꾸면 기억한다(접힌 동안의 높이 변화는 무시).
+if (window.ResizeObserver) {
+  let resizeTimer = 0;
+  new ResizeObserver(() => {
+    if (logPanel.classList.contains("collapsed")) return;
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      saveLogPanel({ width: Math.round(logPanel.offsetWidth), height: Math.round(logPanel.offsetHeight) });
+    }, 200);
+  }).observe(logPanel);
+}
+// 브라우저 창이 작아지면 로그 창을 안쪽으로 당긴다.
+window.addEventListener("resize", () => {
+  if (logPanel.style.left) placeLogPanel(parseFloat(logPanel.style.left), parseFloat(logPanel.style.top));
+});
+
 /* ---------------- 수신 MAC ---------------- */
 function renderMacs(devices, arrivals) {
   const list = devices || [];
   const sig = JSON.stringify(list.map((mac) => {
     const stat = (arrivals || {})[mac] || {};
-    return [mac, macNames[mac] || "", stat.last || "", stat.count || 0, stat.battery_pct ?? "", stat.rssi || "",
-      selectedMacs.has(mac) ? 1 : 0];
+    return [mac, macNames[mac] || "", stat.last || "", stat.count || 0, selectedMacs.has(mac) ? 1 : 0];
   }));
   if (sig !== lastMacsSig) {
     lastMacsSig = sig;
@@ -330,29 +419,11 @@ function renderMacs(devices, arrivals) {
       const name = label ? `<span class="mac-name" title="${escapeHtml(label)}">${escapeHtml(label)}</span>` : "";
       const when = stat.last ? `<span class="mac-time">${stat.last}</span>` : "";
       const count = stat.count ? `<span class="mac-count">${stat.count}</span>` : "";
-      return `<label class="mac-chip${label ? " named" : ""}" data-mac="${escapeHtml(mac)}"><input type="checkbox" value="${escapeHtml(mac)}" ${selectedMacs.has(mac) ? "checked" : ""}><span class="mac-addr">${escapeHtml(mac)}</span>${name}${macMetaHtml(stat)}${when}${count}</label>`;
+      return `<label class="mac-chip${label ? " named" : ""}" data-mac="${escapeHtml(mac)}"><input type="checkbox" value="${escapeHtml(mac)}" ${selectedMacs.has(mac) ? "checked" : ""}><span class="mac-addr">${escapeHtml(mac)}</span>${name}${when}${count}</label>`;
     }).join("") || '<p class="hint">아직 받은 초음파 MAC이 없습니다.</p>';
   }
   $("macCount").textContent = `${selectedMacs.size}개 선택`;
 }
-/**
- * MAC 칩의 마지막 배터리·RSSI 배지. 서버 arrivals[mac]의 battery_pct(센서 batteryRmin 0~10 ×10 = 0~100)와 rssi(apRssi).
- * 값이 없으면 그 배지를 빼고, 툴팁에 센서 원본 값과 AP 이름을 보인다. 30 이하는 부족 색(센서 현황과 같은 기준).
- */
-const BATTERY_LOW_PCT = 30;
-function macMetaHtml(stat) {
-  const parts = [];
-  if (stat.battery_pct !== null && stat.battery_pct !== undefined) {
-    const low = Number(stat.battery_pct) <= BATTERY_LOW_PCT;
-    parts.push(`<span class="mac-meta mac-battery${low ? " low" : ""}" title="배터리 ${stat.battery_pct} / 100 (센서 값 batteryRmin=${escapeHtml(stat.battery)})">배터리 ${escapeHtml(stat.battery_pct)}</span>`);
-  }
-  if (stat.rssi !== undefined && stat.rssi !== "") {
-    const ap = stat.ssid ? ` · AP ${escapeHtml(stat.ssid)}` : "";
-    parts.push(`<span class="mac-meta mac-rssi" title="신호 세기 apRssi=${escapeHtml(stat.rssi)}${ap}">RSSI ${escapeHtml(stat.rssi)}</span>`);
-  }
-  return parts.join("");
-}
-
 $("macs").addEventListener("change", (event) => {
   const input = event.target;
   if (!input.value) return;
@@ -694,6 +765,10 @@ async function refresh() {
     lastLogText = nextLog;
     log.textContent = nextLog;
     if (atBottom) log.scrollTop = log.scrollHeight;
+    // 접힌 로그 창 제목 줄에는 마지막 한 줄을 보인다.
+    const lines = data.logs || [];
+    $("logLast").textContent = lines.length ? lines[lines.length - 1] : "";
+    $("logLast").title = $("logLast").textContent;
   }
   renderMacs(data.devices || [], data.arrivals || {});
   refreshNameMacs();
