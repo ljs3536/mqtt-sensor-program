@@ -1,0 +1,101 @@
+
+# ai_server_ultrasonic(초음파 진단모델 AI 서버)
+# Nuitka 적용 납품용 이미지
+#
+# 빌드 기준 폴더: 저장소 루트(sensor-program)
+#
+# docker build -f ai_server_ultrasonic/Dockerfile.release -t sensor-ultra-ai:1.1-release .
+#
+# POST /infer  : 추론
+# POST /update : 학습
+#
+# 모델 저장 경로: /data/models
+# 웹 서버와 동일한 모델 폴더를 Bind Mount 한다.
+#
+# Python 자체 개발 소스만 Nuitka로 컴파일한다.
+# torch 및 기타 외부 라이브러리는 기존 방식으로 설치한다.
+
+
+# ==========================================
+# 1. 공통 Python 실행 환경
+# ==========================================
+FROM python:3.11-slim AS base
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    TZ=Asia/Seoul
+
+WORKDIR /app
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends tzdata \
+    && rm -rf /var/lib/apt/lists/*
+
+# 기존 라이브러리 설치
+# torch CPU판 포함
+# 소스보다 먼저 설치하여 Docker 캐시 활용
+COPY ai_server_ultrasonic/requirements.txt ./requirements.txt
+
+RUN pip install --no-cache-dir -r requirements.txt
+
+
+# ==========================================
+# 2. Nuitka 컴파일 환경
+# ==========================================
+FROM base AS builder
+
+# Nuitka 컴파일에 필요한 도구 설치
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential \
+        patchelf \
+        ccache \
+    && rm -rf /var/lib/apt/lists/*
+
+# Nuitka 설치
+RUN pip install --no-cache-dir nuitka
+
+WORKDIR /build
+
+# 원본 Python 소스 복사
+COPY ai_server_ultrasonic ./ai_server_ultrasonic
+
+# 컴파일 결과물 저장 폴더
+RUN mkdir -p /output
+
+# AI 서버 Python 패키지 전체 컴파일
+RUN python -m nuitka \
+    --mode=package \
+    --jobs=2 \
+    --no-pyi-file \
+    --output-dir=/output \
+    --report=/output/nuitka-report.xml \
+    ai_server_ultrasonic
+
+
+# ==========================================
+# 3. 최종 납품용 실행 환경
+# ==========================================
+FROM base AS runtime
+
+WORKDIR /app
+
+# 원본 소스는 복사하지 않고
+# Nuitka 컴파일 결과물(.so)만 복사한다.
+COPY --from=builder /output/ai_server_ultrasonic*.so /app/
+
+# 모델 폴더
+# 웹과 동일한 서버 폴더를 Bind Mount 한다.
+RUN mkdir -p /data/models
+
+ENV HOME=/tmp
+
+EXPOSE 8000
+
+# 기존 HEALTHCHECK 유지
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/openapi.json', timeout=4)"
+
+# Uvicorn은 기존과 동일하게 실행
+# 워커 풀이 프로세스 메모리에 있으므로 workers=1
+CMD ["python", "-m", "uvicorn", "ai_server_ultrasonic.fast_server:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

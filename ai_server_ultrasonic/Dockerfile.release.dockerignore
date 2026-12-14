@@ -1,0 +1,8 @@
+# ai_server_ultrasonic/Dockerfile 전용 제외 목록(BuildKit: 루트 .dockerignore 대신 이것을 쓴다).
+# 이미지에는 ai_server_ultrasonic 소스만 들어간다. 로컬 가상환경(.venv, 수 GB)은 절대 넣지 않는다.
+*
+!ai_server_ultrasonic/
+ai_server_ultrasonic/.venv
+ai_server_ultrasonic/Dockerfile*
+**/__pycache__
+**/*.pyc
