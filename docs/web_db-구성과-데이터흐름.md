@@ -34,6 +34,9 @@
 | --- | --- |
 | `web_db/src/server.py` | FastAPI 앱. 정적 파일과 라우트를 붙이고 매시간 통계 스레드를 켠다 |
 | `web_db/src/runtime.py` | 프로세스에 하나뿐인 `Store`, `MonitorService`, `ReplayService` |
+| `web_db/src/core.py` | 디코드·파일 로드·FFT·MEMS 보정 함수 입구(`decode`, `load_file`, `signal`, `mems`) |
+| `web_db/src/analysis.py` | 그래프 계산 함수 입구(`graph_options`, `graph_curves`, `graph_psd`) |
+| `web_db/src/db_util.py`, `mqtt_util.py` | 시각/SQLite 공통 유틸, paho MQTT 클라이언트 생성 유틸 |
 | `web_db/src/routes` | 주소별 HTTP. `pages`, `monitor`, `generator`, `analysis`, `db`, `site` |
 | `web_db/src/monitor_service.py` | MQTT 수신, 최신 파형, 센서 명령, CSV와 SQLite로 넘김 |
 | `web_db/src/decode.py` | 패킷 분류, 신규 프로토콜 점검, sensorData HEX 디코드 |
@@ -123,7 +126,8 @@
 | CSV 기록 (`CsvWriter._loop`) | 큐에서 꺼내 파일에 쓰고 flush | 큐만 쓴다 |
 | `hourly-stats` | 1분마다 시각을 보고 매시간 한 번 통계 최신화 | `Store.stats_lock`, `Store.lock`(짧게) |
 | `stat-rebuild` | 통계 기준 버전으로 `packet` 전체 재계산(필요할 때만) | `Store.stats_lock`, `Store.lock`(짧게) |
-| `site_watch` | 1분마다 센서 상태 판정, 바뀐 것만 기록(수신 중일 때만) | `Store.lock`(짧게) |
+| `site-watch` | 1분마다 센서 상태 판정, 바뀐 것만 기록(수신 중일 때만) | `Store.lock`(짧게) |
+| `csv-import` | `data_csv_web` 누적 CSV를 `packet`으로 일괄 가져오기(필요할 때만) | `Store.lock`(묶음마다 짧게) |
 | 재전송 센서별 스레드 | 고른 패킷을 주기마다 publish | `ReplayService.lock`(카운터만) |
 | 재전송 paho 루프 | PUBACK을 받아 확인 수를 올린다 | `ReplayService.lock` |
 
@@ -164,7 +168,7 @@
 
 | 무엇 | 영향 |
 | --- | --- |
-| 수신 모니터 그래프 옵션·창 길이 | A가 바꾸면 B의 수신 모니터 그래프도 바뀐다 |
+| 수신 모니터 그래프 옵션·창 길이(현재 화면은 `전체` 고정) | A가 바꾸면 B의 수신 모니터 그래프도 바뀐다 |
 | 분석 화면에 열어 둔 패킷(센서마다 목록 하나, `replay.templates`) | `/studio`에서 DB를 열면 `/generator`에 올린 같은 센서 파일 목록이 바뀐다 |
 | 분석 화면 그래프 옵션, 현재 패킷 위치 | 위와 같다 |
 | 발생기 전송 설정·상태 | 전송은 서버에 하나만 돈다 |
@@ -281,12 +285,12 @@ python -m web_db.src.import_csv D:\20261106_100046           # 지우지 않고 
 | `GET·POST /api/site/plans` | 평면도 목록(탭 순서)과 모든 센서 위치 / 평면도 추가(multipart: file, width, height, name) | DB + 파일 |
 | `GET·POST /api/site/plans/{id}/image` | 평면도 이미지 / 교체 | 파일 |
 | `PATCH·DELETE /api/site/plans/{id}` | 이름 `{"name"}`·탭 순서 `{"move": -1\|1}` / 삭제 | DB + 파일 |
-| `POST /api/site/placements` | 모든 평면도의 센서 위치를 통째로 저장 `[{plan_id, mac, x, y}]` | DB |
+| `POST /api/site/placements` | 모든 평면도의 센서 위치를 통째로 저장 `{"items": [{plan_id, mac, x, y}]}` | DB |
 | `GET·POST·DELETE /api/site/sensors/{mac}/photo` | 센서 사진 | 파일 |
 | `GET /api/site/mqtt` | 마지막 수신 연결 값과 지금 연결 상태 | DB |
 | `POST /api/monitor/connect`, `/disconnect` | 수신 연결(`host`, `port`, `topic`, `qos` 0/1/2, `csv_enabled`) / 끊기 | MQTT |
 | `GET /api/monitor/state?device=&have=` | 연결 상태, MAC 목록, 로그, 최신 그래프와 지문(`latest_key`). `have`가 같으면 그래프를 빼고 `latest_same: true` | 메모리 |
-| `POST /api/monitor/view` | 수신 그래프 옵션과 창 길이를 바꾸고 다시 그린다(서버 전체 공유) | 메모리 |
+| `POST /api/monitor/view` | 수신 그래프 옵션과 창 길이(현재 화면은 `전체` 고정)를 바꾸고 다시 그린다(서버 전체 공유) | 메모리 |
 | `POST /api/monitor/command` | `start`, `stop`(3단계), `apply`, `query`, `raw`(JSON 그대로 retain)를 `S/{MAC}`에 보낸다 | MQTT |
 | `POST /api/monitor/command/preview` | 칸 값으로 '설정 적용'이 보낼 JSON(보내지 않음) | 계산 |
 | `POST /api/monitor/fft-check`, `/logs/clear` | 수신 RAW의 FFT 왕복 검사, 로그 비우기 | 메모리 |

@@ -185,7 +185,7 @@ def normalize_sample_rate(sensor_kind, value, default_rate):
       512 / 1280 / ... / 25600 같은 실제 Hz 값을 사용.
 
     ADXL:
-      실제 Hz(100~3200) 또는 장비 코드(0x0A~0x0F, 10~15)를 모두 허용.
+      실제 Hz(25~3200) 또는 장비 코드(0x08~0x0F, 정수 8~15)를 모두 허용(signal.ADXL_RATE_TO_CODE).
     """
     try:
         if value in (None, ""):

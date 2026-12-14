@@ -32,7 +32,7 @@ SQLite 파일은 이 PC에서 바로 띄우면 `web_db/sensor.sqlite`, Docker면
 | `packet.decoded_samples`(NOT NULL, 쓰지 않음) | 새 줄에 빈 글자를 넣는다. 쌓인 값을 지우고 파일을 줄이려면 서버를 멈추고 `python -m web_db.src.compact_db` |
 | `packet.source = 'fill'`(빈 시간을 실측 파형으로 채운 줄) | 실시간·CSV와 따로 읽어 같은 시간 줄 통계에 더한다(읽기 위치 `FILL\|MAC`) |
 | `measurement.profile_id`가 빈 하루 통계 줄 | 지금 버전이 없을 때 버전 0으로 보인다. 다시 계산하면 지워진다 |
-| 옛 열(`device.asset_no`, `measurement.packet_id` 등), MAC이 빈 `device` 줄 | 지운다 |
+| 옛 테이블(`daily_stat`), 옛 열(`device.asset_no`, `measurement.packet_id` 등), MAC이 빈 `device` 줄 | 지운다 |
 
 ## 2. 열
 
@@ -45,7 +45,7 @@ SQLite 파일은 이 PC에서 바로 띄우면 `web_db/sensor.sqlite`, Docker면
 | `stat_cursor` | `mac`(PK, 읽기 위치 키), `through_id`, `updated_at` |
 | `stat_meta` | `key`(PK, `measurement` 하나), `updated_at` |
 | `srss_limit` | `mac`(PK, 대문자로 바꾸고 `:`·`-`를 뺀 키), `limit_mm_s`(위험 기준), `good_mm_s`(양호 상한), `caution_mm_s`(주의 상한), `updated_at` |
-| `sensor_config` | `mac`(PK), `action`(설정 적용·START·`STOP → normal`·`retain 수신`), `payload`(JSON 문자열), `updated_at` |
+| `sensor_config` | `mac`(PK), `action`(설정 적용·START·`STOP → normal`·`JSON 직접 전송`·`초음파 MODE 0/1`·`retain 수신`), `payload`(JSON 문자열), `updated_at` |
 | `app_setting` | `key`(PK), `value`(JSON 문자열), `updated_at` |
 | `floor_plan` | `id`(PK), `name`, `file`(`site_files/` 안 `floor_plan_{id}.{확장자}`), `width`, `height`(원본 픽셀), `sort_order`(탭 순서), `created_at`, `updated_at` |
 | `sensor_placement` | `plan_id`(→ floor_plan, 함께 삭제), `mac`, `x`, `y`(이미지 폭·높이에 대한 비율 0~1), `updated_at`. PK (`plan_id`, `mac`). 센서 하나는 평면도 한 장에만(`replace_placements`가 지킴) |
@@ -86,7 +86,7 @@ SQLite 파일은 이 PC에서 바로 띄우면 `web_db/sensor.sqlite`, Docker면
 - **ADXL:** 축마다 한 줄. seq 상위 4비트는 축, 하위 4비트는 축을 보낼 때마다 1씩 증가한다. `10`, `21`, `32`처럼 이어지면 같은 세트다. 축이 빠져도 도착한 줄은 남긴다.
 - **PIEZO·초음파:** 패킷 하나가 한 줄.
 - **`set_no`:** 직전 패킷의 seq로 정한다(연결과 무관). 최대값은 `MAX(set_no)` 대신 가장 큰 id 줄의 값으로 읽는다(`MAX`는 그 MAC의 모든 줄을 읽게 됨).
-- **`sample_rate`:** 수신 JSON의 `samplerate` 그대로. 계산 때 `normalize_sample_rate`가 장비 코드(10~15)를 Hz로 읽는다.
+- **`sample_rate`:** 수신 JSON의 `samplerate` 그대로. 계산 때 `normalize_sample_rate`가 장비 코드(`0x08`~`0x0F`, 정수 8~15)를 Hz로 읽는다.
 - **`source`:** 줄이 어디서 왔는지.
 
 | 값 | 뜻 | `set_key` |
@@ -103,6 +103,7 @@ MAC·종류마다 **한 시간 한 줄**이다. 계산 기준은 `stat_profile` 
 
 | 열 | 내용 |
 | --- | --- |
+| `id` | PK, AUTOINCREMENT |
 | `mac`, `sensor_type` | 장치, `ADXL` 또는 `PIEZO` |
 | `hour` | 묶음 키 `YYYY-MM-DDTHH:00:00`(세트 마지막 축 수신 시각의 시) |
 | `profile_id` | 계산에 쓴 `stat_profile.id` |

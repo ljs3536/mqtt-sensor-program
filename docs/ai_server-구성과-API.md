@@ -43,10 +43,13 @@ ai_server\.venv\Scripts\python.exe -m uvicorn ai_server.fast_server:app --host 1
 
 ## 3. 초음파 학습·추론 (`/update`, `/infer`)
 
-**학습 요청:** `{location, sensorData: ["v|v|…", …], saveUrl, nFilters, nSupport, nQuery, lr, epochs}`. `saveUrl`은 필수(모델 폴더).
-**학습 응답:** `{ok, count, trainCount, valCount, scores, min, max, mean, std, threshold}`.
+**학습 요청:** `{location, sensorData: ["v|v|…", …], saveUrl, nFilters, nSupport, nQuery, lr, epochs}`.
+- `ai_server_ultrasonic`: `saveUrl` 필수(모델 폴더), 요청의 학습 하이퍼파라미터(`nFilters`·`nSupport`·`nQuery`·`lr`·`epochs`) 적용.
+- `ai_server`: `saveUrl` 선택(기본 `C:/LDMS/python_env/data`), 하이퍼파라미터는 고정값(`20 / 5 / 8 / 5e-5 / 20`) 사용.
 
-**추론 요청:** `{location, sensorData: "v|v|…", url}` → `{ok, score, prototypeReady}`. 모델 파일이 없으면 기본 모델 짝을 쓰므로, 웹은 파일이 없으면 부르지 않는다.
+**학습 응답:** `{ok, location, count, trainCount, valCount, scores, min, max, mean, std, threshold}`.
+
+**추론 요청:** `{location, sensorData: "v|v|…", url}` → `{ok, location, score, prototypeReady}`. 모델 파일이 없으면 기본 모델 짝을 쓰므로, 웹은 파일이 없으면 부르지 않는다.
 
 **검증 분리와 임계치**
 
@@ -54,24 +57,26 @@ ai_server\.venv\Scripts\python.exe -m uvicorn ai_server.fast_server:app --host 1
 - 검증 건수 `n_val = max(1, min(50, max(4, round(0.2n)), n//2, n−2))`, 고정 시드(42)로 섞어 뗀다. 검증 데이터는 학습에 쓰지 않는다.
 - 임계치 = `max(검증 99.9% 지점×1.3, 검증 최댓값×1.3, 검증 평균+6σ)`.
 - 요청마다 `random`·`numpy`·`torch` 시드를 42로 다시 정한다. 그래서 같은 데이터면 어느 워커가 받든 같은 임계치가 나온다.
-- 비어 있거나 NaN/Inf가 섞인 학습 데이터는 `ok:false`와 오류 문구로 거절한다.
+- 비어 있거나 NaN/Inf가 섞인 학습 데이터는 두 서버 모두 `ok:false`로 거절한다(추론 `/infer` 입력·점수의 NaN/Inf 거절은 `ai_server_ultrasonic`에만 구현).
 
-**추론 캐시(`ai_server_ultrasonic`):** 모델을 최대 32개 메모리에 둔다. 키가 파일 경로와 수정 시각(mtime_ns)이라 파일을 바꾸면 바로 다시 읽는다.
+**추론 캐시:** `ai_server_ultrasonic`은 모델을 최대 32개 메모리에 둔다(키: 파일 경로 + 수정 시각 `mtime_ns`, 파일이 바뀌면 바로 다시 읽음). `ai_server`는 캐시 없이 요청마다 파일에서 읽는다.
 
 ## 4. 진동 학습·추론 (`/vibe/*`, `ai_server`만)
 
-초음파와 같은 검증 분리 규칙을 쓰고, 다른 점은 다음뿐이다.
+검증 분리·임계치 공식은 초음파와 같고, 다른 점은 아래다.
 
-- 최소 5건(초음파와 같음).
-- 임계치에 하한 0.05를 둔다: `max(99.9% 지점×1.3, 최댓값×1.3, 평균+6σ, 0.05)`. 센서 잡음 수준의 작은 점수 차이를 이상으로 보지 않게 한다.
+- 최소 5건(초음파와 같음), 학습 에폭 고정 `50`(초음파는 `20`), `saveUrl` 기본 `C:/LDMS/python_env/data`.
+- 요청에 `axis`(기본 `'PIEZO'`)가 포함되며, 모델 파일명은 `{location}_{axis}.ckpt`, `{location}_{axis}_prototype.npy`(기본 모델 `default_{axis}.*`).
+- 임계치에 하한 `0.05`를 둔다: `max(99.9% 지점×1.3, 최댓값×1.3, 평균+6σ, 0.05)`. 센서 잡음 수준의 작은 점수 차이를 이상으로 보지 않게 한다.
+- `/vibe/update` 응답은 `{ok, location, axis, threshold, meanDist, stdDist, scores, min, max, mean, trainCount, valCount}`, `/vibe/infer`는 `threshold`를 받아 `is_anomaly`, `prob`, `results` 등을 함께 반환한다.
 
 ## 5. 진단 실험 (`/diag/*`, `ai_server`만)
 
 `diag_train.py`·`diag_infer.py`. 모델 종류는 AE, CNN, HOKO(`model_vibe_hoko.py`).
 
-- HOKO는 정상 데이터 최소 3건, 검증 분리로 기준값을 정한다.
+- HOKO는 정상 데이터 최소 3건, 검증 분리로 기준값을 정한다. AE·CNN은 검증 분리 없이 학습 점수로 임계치(`max(p99.9×1.5, max×1.3, mean+6σ, 0.05)`)를 계산한다.
 - 학습 스레드 수는 `DIAG_TORCH_THREADS`(기본 CPU 절반, 최대 8).
-- 체크포인트 형식이 맞지 않으면 추론에서 "다시 학습"하라는 오류로 거절한다.
+- HOKO 체크포인트 버전(`hokoVersion`, 현재 2)이 맞지 않으면 추론에서 "다시 학습"하라는 오류로 거절한다.
 
 ## 6. 모델 파일 안전 저장 (`model_io.py`)
 

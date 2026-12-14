@@ -9,6 +9,7 @@
 | [web_ultrasonic-DB명세서.md](web_ultrasonic-DB명세서.md) | 테이블·열·인덱스, 저장 규칙 |
 | [web_ultrasonic-화면정리.md](web_ultrasonic-화면정리.md) | 화면마다 무엇이 보이고 무엇을 누르면 어떻게 되는지 |
 | [web_ultrasonic-기능상세.md](web_ultrasonic-기능상세.md) | MODE 명령, dB 환산, 진단모델 학습·임계치, 자동 추론, 상태 판정, 통계 규칙 |
+| [web_ultrasonic-진단모델-검증분리-시험결과.md](web_ultrasonic-진단모델-검증분리-시험결과.md) | 검증 분리 임계치 도입 전·후 실데이터 비교 시험 결과와 운영 권장 기준 |
 | [ai_server-구성과-API.md](ai_server-구성과-API.md) | AI 서버(`ai_server_ultrasonic`) 쪽 |
 | [초음파-FFT-dBSPL-변환.md](초음파-FFT-dBSPL-변환.md) | dB SPL 환산의 근거와 통계 지표 이론 |
 | `program/serial_mqtt_packet_spec.md` | 패킷·명령 규격('초음파 신규') |
@@ -79,11 +80,11 @@ git에는 `web_ultrasonic/sensor.sqlite*`와 `web_ultrasonic/models/*`(학습한
 
 1. `runtime.py`가 객체를 만든다.
    - `Store()`가 `sensor.sqlite`를 열고(WAL) `_migrate`로 없는 테이블·인덱스를 만든다.
-   - `ModelService(store)`가 진단모델 표를 확인하고, 학습 도중 서버가 꺼져 남은 '학습 중' 모델을 '실패'로 정리하며(AI 서버에도 취소를 보냄), 기본 모델 파일 복사(Docker 첫 실행)와 기본 모델 행 등록을 한다.
+   - `ModelService(store)`가 학습 도중 서버가 꺼져 남은 '학습 중' 모델을 '실패'로 정리하며(AI 서버에도 취소를 보냄), 기본 모델 파일 복사(Docker 첫 실행)와 기본 모델 행 등록을 한다.
    - `UltraStatsService`, `MonitorService(store, on_packet=model_service.enqueue)`.
 2. FastAPI 앱에 `/static`과 라우터 일곱 개를 붙인다.
 3. `model_service.start_worker` — 실시간 자동 추론 스레드 `auto-infer`.
-4. `ultra_stats.start_hourly_scheduler` — 매시간 통계 스레드 `ultra-hourly-stats`. 집계 안 된 패킷이 있거나 보정 해시가 다르면 바로 백그라운드 집계.
+4. `ultra_stats.start_hourly_scheduler` — 매시간 통계 스레드 `ultra-hourly-stats`. 한 번도 집계되지 않았거나(`updated_at` 없음) 보정·계산 버전 해시(`config_hash`)가 다르면 바로 백그라운드 집계.
 5. `start_site_watch` — 1분 상태 기록 스레드.
 6. 마지막 연결이 '연결' 상태였으면 `monitor.auto_connect()`로 같은 값으로 백그라운드 연결. 브로커가 꺼져 있어도 서버는 뜬다.
 
@@ -99,7 +100,7 @@ git에는 `web_ultrasonic/sensor.sqlite*`와 `web_ultrasonic/models/*`(학습한
 | `auto-infer` | 자동 추론 큐(최대 200건)에서 꺼내 AI 서버 `/infer`를 부르고 `ai_infer`에 기록 |
 | 학습 작업 | 모델 생성 한 번에 하나. AI 서버 `/update`를 부르고 결과를 `ai_model`에 저장 |
 | `ultra-hourly-stats` | 매시 정각 뒤 1분 안에 새 패킷만 증분 집계(300줄씩 짧게 잠금) |
-| `site_watch` | 1분마다 센서 상태를 판정해 바뀐 것만 기록(수신 중일 때만) |
+| `site-watch` | 1분마다 센서 상태를 판정해 바뀐 것만 기록(수신 중일 때만) |
 
 ## 5. 데이터 흐름
 
@@ -109,7 +110,7 @@ git에는 `web_ultrasonic/sensor.sqlite*`와 `web_ultrasonic/models/*`(학습한
 2. 진동 패킷(samplerate·numofsample이 있는 패킷)은 디코드·저장하지 않고 MAC마다 한 번 "진동 패킷은 받지 않습니다" 로그만 남긴다(DB·CSV·MAC 목록에도 넣지 않음).
 3. 초음파 H 프레임(헤더 12 + float32 LE 320개 = 1,292바이트)을 FFT 크기 M 320점으로 푼다.
 4. 같은 패킷을 CSV(MAC마다 `{MAC}_ULTRASONIC_sensorData_hex.csv`, `_decoded_samples.csv`, 연결마다 `YYYYMMDD_HHMMSS/` 폴더)와 `packet` 표(원본 HEX 그대로)에 넣는다. dB 환산은 저장할 때 하지 않고 그래프·통계를 계산할 때만 한다.
-5. 저장 직후, 이름이 등록된 센서의 패킷이면 `(packet_id, mac)`를 자동 추론 큐에 넣는다(5.2).
+5. 저장 직후 `(packet_id, mac)`를 자동 추론 큐에 넣는다(이름이 등록되지 않은 센서는 `auto-infer` 워커에서 건너뛴다, 5.2).
 6. 메모리의 최신 스펙트럼을 수신 모니터 그래프로 보낸다(M과 추정 dB SPL).
 7. `S/{MAC}` 설정은 `sensor_config`에 남기고(바뀐 경우만), 수집(MODE 1) retain 자동 삭제 대기를 센다([기능상세 1.3](web_ultrasonic-기능상세.md)).
 
@@ -141,7 +142,7 @@ AI 서버가 꺼져 있어도 수신·저장은 영향이 없다. 오류 로그�
 | --- | --- | --- |
 | 학습 | `POST /update` | `{location, sensorData: ["v\|v\|…", …], saveUrl, nFilters, nSupport, nQuery, lr, epochs}` → `{ok, count, trainCount, valCount, scores, min, max, mean, std, threshold}` |
 | 학습 취소 | `POST /update/cancel` | 학습 중인 location → 워커를 끝낸다 |
-| 학습 중 목록 | `GET /update/running` | 서버 재시작 때 남은 학습 정리 |
+| 학습 중 목록 (AI 서버 조회용) | `GET /update/running` | AI 서버가 실행 중인 location 목록 반환(웹은 재시작 시 DB의 `status='training'` 행을 보고 `/update/cancel`만 호출) |
 | 추론(자동·테스트) | `POST /infer` | `{location, sensorData: "v\|v\|…", url}` → `{ok, score, prototypeReady}` |
 
 - `sensorData`는 패킷 원본 M 320점을 `|`로 이은 글자다(LDMS와 같은 형식).
@@ -153,7 +154,7 @@ AI 서버가 꺼져 있어도 수신·저장은 영향이 없다. 오류 로그�
 | 경로 | 기능 |
 | --- | --- |
 | `POST /api/monitor/connect`, `disconnect`, `logs/clear` · `GET /api/monitor/state` | 수신 연결, 상태, 최신 스펙트럼 |
-| `POST /api/monitor/command` | 초음파 MODE 적용(`apply`), 설정 조회(`query`), retain 삭제. MAC 1대만 |
+| `POST /api/monitor/command` | 초음파 MODE 적용(`apply`), 설정 조회(`query`), retain 삭제(`clear`). MAC 1대만 |
 | `GET /api/db/devices`, `profile` · `POST/DELETE /api/db/device-name` · `POST /api/db/device-visible` | 장치 |
 | `GET/POST /api/analysis/ultrasonic-db` | dB SPL 환산 설정(저장하면 통계 전체 재집계, 잘못된 값은 400) |
 | `GET /api/model/status` | AI 서버, 학습 기본값, 자동 추론, 기본 모델 상태 |

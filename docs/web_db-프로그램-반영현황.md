@@ -67,7 +67,7 @@ O = 쓸 수 있다, X = 없다. 둘 다 O여도 값이나 화면이 다르면 �
 | ADXL RAW 자동 g/mg/µg, FFT Count Peak·g Peak·g RMS·mm/s RMS | O | O | |
 | 1 LSB(g) 저장, MEMS 주파수·감도 보정 | O | O | `mems_lsb_scale.json`(웹 `web_db/` 또는 `/data`, 프로그램 `program/`) |
 | gN, SRSS 가로선, SRSS 한계 | O | O | 웹 한계값은 DB `srss_limit` |
-| 회전 부품 역추정(RPM) | X(수신 화면) | O | 웹은 분석 화면에만. 5장 D-12 |
+| 회전 부품 역추정(RPM) | X | O | 백엔드 계산(`rotating_candidates`)만 있고 화면 UI 없음. 5장 D-12 |
 | SciPy 비교 그래프 | X | O | 5장 D-13 |
 | 실시간 PSD 연산 결과 CSV 자동 저장 | X | O | 웹은 분석 화면 '분석 데이터 저장'(ZIP)과 시간별 통계(DB)로 대신 |
 
@@ -87,7 +87,7 @@ O = 쓸 수 있다, X = 없다. 둘 다 O여도 값이나 화면이 다르면 �
 | PIEZO 속도 RMS 시간 이력 | O | X | 웹에만 |
 | 분석 데이터 저장(CSV 4개 + `analysis_settings.json`) | O | O | 프로그램은 폴더, 웹은 ZIP 하나. 값은 같음 |
 | 필터, 단위, Window 보정, gN, SRSS, MEMS 보정 편집, 1 LSB 저장, FFT 검증 | O | O | |
-| 회전 부품 후보(RPM, 유형, 축) | O | O | |
+| 회전 부품 후보(RPM, 유형, 축) | X | O | 백엔드 계산(`rotating_candidates`)만 존재, 설정 서랍 입력·출력 UI 없음 |
 | RAW Y 대칭로그 | X | O | |
 | PNG 저장 | X | O | 5장 D-10 |
 | 브로커, 포트, QoS, Device ID, MAC | O | O | |
@@ -95,7 +95,7 @@ O = 쓸 수 있다, X = 없다. 둘 다 O여도 값이나 화면이 다르면 �
 | 연결 테스트, 전송 시작/중지, 센서별 토픽·주기·Jitter·Loss | O | O | 기본 토픽 PIEZO·ADXL `V/{mac}`, 초음파 `D/{mac}` |
 | MAC 덮어쓰기, 진동 seq 자동, ADXL XYZ gap, 초음파 tick 증가 | O | O | |
 | 초음파 송신에 samplerate·numofsample 넣지 않기 | O | O | DB 송신도 같음 |
-| CSV의 상태 열을 읽어 그대로 송신 | O | O | 값이 있는 열만. DB에서 연 패킷에는 없음 |
+| CSV의 상태 열을 읽어 그대로 송신 | O | O | 값이 있는 `acqStatus`·`apSsid`·`apRssi` 3개 열만(`piezotempr`·`mcutempr` 미포함). DB에서 연 패킷에는 없음 |
 | 빈 `acqStatus`/`apSsid`/`apRssi`를 OK/REPLAY/0으로 채우기 | X | O | 5장 D-16 |
 | publish 실패 때 모든 센서 송신 정지 | O | O | 둘 다 같다 |
 
@@ -122,7 +122,7 @@ O = 쓸 수 있다, X = 없다. 둘 다 O여도 값이나 화면이 다르면 �
 | D-16 | 송신 때 빈 상태 메타를 `OK/REPLAY/0`으로 채우기 | 소 | `ReplayService._publish`에 함수 하나. DB에서 보내는 패킷은 늘 붙게 된다(6장 A-2 '상태 메타데이터와 DB'와 같이 정하기) |
 | D-10 | 그래프 PNG 저장 | 소 | Chart.js `toBase64Image()`. PDF·SVG는 따로 작업 |
 | D-7 | PIEZO 장치별 Vmax 저장 | 소~중 | 프로그램은 `piezo_device_voltages.json`. 웹은 Vmax 칸 하나(저장 안 됨) |
-| D-12 | 수신 화면 회전 부품 역추정 | 소~중 | 계산(`rotating_candidates`)은 분석 화면에 이미 있다 |
+| D-12 | 회전 부품 역추정 UI (수신·분석 화면) | 소~중 | 백엔드 계산(`rotating_candidates`)은 있으나 입력 칸과 결과 표시 UI가 없음 |
 | D-11 | MQTT User / Password | 소 | 빈 값이면 호출하지 않고, 비밀번호를 DB·로그에 남기지 않아야 한다 |
 | D-8 | RAW Y 대칭로그(SymLog) | 중 | Chart.js에 대칭 로그 축이 없어 값을 변환해 그리고 눈금 글자를 되돌려 써야 한다 |
 | D-14 | ADXL CSV를 X/Y/Z가 모인 뒤 기록 | 중 | 프로그램 방식은 빠진 축이 있는 측정이 CSV에서 사라진다. 원본을 다 남기는 지금 방식 유지를 권함 |
@@ -165,10 +165,10 @@ O = 쓸 수 있다, X = 없다. 둘 다 O여도 값이나 화면이 다르면 �
 | 항목 | 웹 | 프로그램 | 비고 |
 | --- | --- | --- | --- |
 | `CONFIG ?` 응답 | `S/{MAC}`로 온 것만 '현재 retain'·`sensor_config`에 반영 | `V/{MAC}`로 온 응답(sensorData 없음)을 화면 설정에 반영 | 센서가 `V/`로 답하면 웹은 '측정 데이터 아님' 로그만 남긴다 |
-| 송신 토픽이 비었을 때 | 검사 없음 → paho 오류 → 모든 센서 송신 정지 | "토픽이 비어 있습니다" 오류 | `/generator`에서 Topic 칸을 지운 경우 |
+| 송신 토픽이 비었을 때 | 검사 없음 → paho 오류 → 모든 센서 송신 정지 | "토픽이 비어 있습니다" 오류 | 화면에서는 Topic 칸이 숨겨져 있어 API 직접 호출 시에만 해당 |
 | 수신 로그의 gRMS | 평균을 빼지 않은 RMS(중력 포함) | | 화면 로그만. 통계·그래프는 AC RMS |
 | `batteryRmin`이 숫자 0일 때 | DB에 빈 칸으로 저장 | | 문자열 `"0"`이면 정상 |
-| 수신 모니터 장치 선택 상자, 통계 화면 이름 | MAC·이름을 이스케이프 없이 `innerHTML`에 넣는다 | | 이름에 `<`가 있으면 화면이 깨진다 |
+| 수신 모니터 장치 선택 상자 | MAC·이름을 이스케이프 없이 `innerHTML`에 넣는다 | | 이름에 `<`가 있으면 화면이 깨진다(통계 화면 `dashboard2.html`은 `esc()`로 해결됨) |
 
 ## 7. 프로그램 쪽에서 눈에 띈 것 (고칠 대상은 프로그램)
 

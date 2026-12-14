@@ -67,7 +67,7 @@ MAC마다 QoS 1, retain으로 차례로 보내고 단계마다 PUBACK을 10초�
 
 ### 2.1 분류 순서 (`monitor_service._remember`)
 
-1. `S/`로 시작하는 토픽은 센서 설정이다. 메모리의 '현재 retain'으로 두고, `SENSORTYPE`가 있으면 `sensor_config`에도 남긴다(초음파 `MODE` retain은 메모리에만). `{"CONFIG":"?"}`는 버린다.
+1. `S/`로 시작하는 토픽은 센서 설정이다. 메모리의 '현재 retain'으로 두고, 구독 수신은 `SENSORTYPE`가 있을 때만 `sensor_config`에도 남긴다(구독으로 받은 초음파 `MODE` retain은 메모리에만 남기고, 웹에서 직접 보낸 초음파 MODE 명령은 `sensor_config`에도 저장한다). `{"CONFIG":"?"}`는 버린다.
 2. **초음파를 먼저** 본다(`classify_ultrasonic`): 토픽이 `D/`로 시작하거나, `ultrasonic`·`/ultra`가 들어 있거나, samplerate와 numofsample이 둘 다 비어 있으면 초음파.
 3. 아니면 진동(`classify_vibration`): samplerate **값**과 numofsample이 있어야 하고, seq 상위 nibble로 종류를 정한다. 0 PIEZO, 1 ADXL X, 2 ADXL Y, 3 ADXL Z.
 
@@ -102,7 +102,7 @@ sensorData_bytes, sensorData_hex          (HEX CSV)
 ```
 
 - `acqStatus`·`apSsid`·`apRssi`·`piezotempr`·`mcutempr`(온도, 0.1도 단위 원본)는 받은 JSON 값 그대로, 없으면 빈 칸. DB `packet`에는 넣지 않는다. 신규 PIEZO는 로그에도 온도를 붙인다.
-- CSV를 열 때(`load_file.copy_status_metadata`) 값이 있는 상태 열만 패킷에 넣어 그대로 송신한다.
+- CSV를 열 때(`load_file.copy_status_metadata`) 값이 있는 상태 열(`acqStatus`·`apSsid`·`apRssi` 3개)만 패킷에 넣어 그대로 송신한다(`piezotempr`·`mcutempr`은 읽지 않음).
 - ADXL `packet_no` 규칙은 [구성과 데이터흐름 6.1](web_db-구성과-데이터흐름.md).
 
 ## 3. 그래프 계산
@@ -151,21 +151,30 @@ LPF `자동 Fs/2`(기본 켜짐)면 차단 주파수가 Nyquist라 LPF를 걸지
 - 주파수·감도 보정(FFT 표시에만):
 
 ```
-f_real = f_measure / 1.014
+f_real = f_measure / frequency_divisor   (저장 파일 mems_frequency_sensitivity.json: 1.022, 코드 기본값: 1.014)
 S(f) = 0.99 (f ≤ 60 Hz), 1.07 − 0.0005 × f (60 < f ≤ 360 Hz), 0.89 (f > 360 Hz)
 G_real = G_measure / S(f)
 ```
 
 ### 3.5 PIEZO 단위
 
-기본 Vmax 3.89 V, Amax 4096, 감도 100 mV/g. `K = 1000 × Vmax / Amax`(mV/Count). RAW는 패킷 평균을 뺀 값.
+기본 Vmax 3.89 V, Amax 4096, 감도 100 mV/g. `K = 1000 × Vmax / Amax`(mV/Count). MEMS처럼 **RAW 단위와 FFT 단위를 따로** 선택한다(RAW는 패킷 평균을 뺀 값).
 
-| 단위 | RAW | FFT |
-| --- | --- | --- |
-| Count | `C − mean(C)` | Count Peak |
-| mV | × K | Count Peak × K |
-| g RMS | × K / 감도 | Count Peak × K / (감도 × √2) |
-| mm/s RMS | (RAW는 g) | bin별 `g RMS × 9806.65 / (2πf)` |
+| RAW 단위 | 계산 |
+| --- | --- |
+| 자동 (g/mg/µg) *(기본)* | `(C − mean(C)) × K / 감도` × 자동 눈금 배율(`g` / `mg` / `µg`) |
+| Count | `C − mean(C)` |
+| mV | `(C − mean(C)) × K` |
+| g / mg / µg | `(C − mean(C)) × K / 감도` (× 1 / 1000 / 10⁶) |
+
+| FFT 단위 | 계산 |
+| --- | --- |
+| 자동 (g RMS) *(기본)* | `g RMS` × 자동 눈금 배율(`g` / `mg` / `µg`) |
+| Count Peak | `Count Peak` |
+| mV Peak | `Count Peak × K` |
+| g Peak | `Count Peak × K / 감도` |
+| g RMS | `Count Peak × K / (감도 × √2)` |
+| mm/s RMS | bin별 `g RMS × 9806.65 / (2πf)` (`f = 0`은 0) |
 
 ### 3.6 SRSS
 
@@ -182,7 +191,7 @@ SRSS   = √(P_X + P_Y + P_Z)
 
 | 칸 | 뜻 |
 | --- | --- |
-| PSD 구간 N | Welch 한 구간 길이. `전체`면 패킷 전체가 한 구간. N > 샘플 수면 N = 샘플 수 |
+| PSD 구간 N | Welch 한 구간 길이. `전체`면 패킷 전체가 한 구간. N > 샘플 수면 수신 모니터는 `N = 샘플 수`로 자동 축소, 분석 화면은 오류 반환 |
 | Overlap (%) | 구간 겹침. 이동 = N − int(N × overlap / 100) |
 | PSD 평균 목표 구간 | 축마다 평균할 구간 수. 채우면 더 읽지 않는다 |
 
@@ -202,7 +211,7 @@ SRSS   = √(P_X + P_Y + P_Z)
 - 축별 허용치(X/Y/Z 한계값 + 표시 체크)는 화면 전용이고 브라우저에 기억한다.
 - **분석 데이터 저장(ZIP)**: 지금 범위·설정으로 `acceleration_time_history.csv`, `averaged_acceleration_psd.csv`, `averaged_velocity_psd.csv`, `velocity_rms_history.csv`, `analysis_settings.json`(`POST /api/generator/velocity-export`, `analysis_export.py`). 파일 이름·열 순서·값이 v073과 같다.
 
-**'PIEZO 속도 RMS 시간 이력'**(`graph_psd.piezo_velocity_history`): 패킷마다 PSD로 Vrms 한 선. 서랍 환산 값이라 통계 값과 다를 수 있어 한계선·축별 허용치·분석 데이터 저장은 없다. 서랍의 FFT HPF가 꺼져 있으면 '통계(HPF 10 Hz·LPF 1000 Hz)와 다를 수 있음'을 붙인다. 속도는 가속도÷(2πf)라 저주파가 값을 크게 키운다.
+**'PIEZO 속도 RMS 시간 이력'**(`graph_psd.piezo_velocity_history`): 패킷마다 PSD로 Vrms 한 선. 서랍 환산 값이라 통계 값과 다를 수 있어 한계선·축별 허용치·분석 데이터 저장은 없다. MEMS·PIEZO 모두 서랍의 FFT HPF가 꺼져 있으면 '통계(HPF 10 Hz·LPF 1000 Hz)와 다를 수 있음' 경고를 붙인다. 속도는 가속도÷(2πf)라 저주파가 값을 크게 키운다.
 
 ### 3.9 FFT 평균 (Linear Averaging)
 
@@ -262,7 +271,7 @@ SRSS   = √(P_X + P_Y + P_Z)
 | 지연 | 노랑 | 한 번 빠짐 |
 | 주의 | 올리브 | 진동 주의 구간 |
 | 양호 | 초록 | 진동 양호 구간 |
-| 정상 | 청록 | 제때 수신, 판정 기준이 없는 센서 또는 통계 전 MEMS |
+| 정상 | 청록 | 제때 수신, 판정 기준이 없는 센서 또는 통계 전 MEMS·PIEZO |
 | 확인 불가 | 연회색 | 수신 꺼짐·측정 중지·데이터 없음 등 |
 
 - 위험·경고는 마지막 통계라 수신이 끊겨도 보이고, 주의·양호는 제때 수신 중일 때만 보인다(끊긴 센서가 '양호'로 보이지 않게).
@@ -277,7 +286,7 @@ SRSS   = √(P_X + P_Y + P_Z)
 
 ### 4.6 배터리
 
-`batteryRmin`(0~10), 3 이하면 '부족'(빨간 '!'). 지금 센서는 늘 0을 보내므로 **표시는 10으로 고정**이다(`site_status.BATTERY_DISPLAY_FIXED = 10.0`). 저장(CSV·DB)은 받은 값 그대로이고, 받은 값은 API `battery`, DB `device.last_battery`로만 확인한다. 센서가 실제 값을 보내기 시작하면 `None`으로 바꾼다.
+`batteryRmin`(0~10), 3 이하면 '부족'(빨간 '!'). 지금 센서는 늘 0을 보내므로 **표시는 10으로 고정**이다(`site_status.BATTERY_DISPLAY_FIXED = 10.0`, 받은 값이 없는 센서는 표시하지 않음). 저장(CSV·DB)은 받은 값 그대로이고, 받은 값은 API `battery`, DB `device.last_battery`로만 확인한다. 센서가 실제 값을 보내기 시작하면 `None`으로 바꾼다.
 
 ## 5. 통계
 

@@ -29,7 +29,7 @@
 - **PRAGMA:** `journal_mode=WAL`, `foreign_keys=ON`
 - **연결 하나:** 프로세스당 연결 하나(`check_same_thread=False`)를 쓴다. 모든 쿼리와 `commit`은 `Store.lock`(`threading.Lock`, 재진입 안 됨) 안에서 차례로 한다.
 - **단일 프로세스:** 서버는 반드시 **단일 프로세스(`--workers 1`)**로 실행한다.
-- **같은 연결을 쓰는 스레드:** 수신(MQTT), 자동 추론(`auto-infer`), 상태 감시(`site_watch`), 통계(`ultra-hourly-stats`). 통계는 300줄씩 짧게 잠금을 잡아 수신을 막지 않는다.
+- **같은 연결을 쓰는 스레드:** 수신(MQTT), 자동 추론(`auto-infer`), 상태 감시(`site-watch`), 통계(`ultra-hourly-stats`). 통계는 300줄씩 짧게 잠금을 잡아 수신을 막지 않는다.
 
 **시각 형식:** 한국 로컬 시각 ISO-8601 문자열이다.
 - **밀리초:** `store.py`, `store_site.py`, `ultra_stats.py`는 `YYYY-MM-DDTHH:MM:SS.mmm`(`db_util._iso`)
@@ -44,7 +44,7 @@
 | 장치·수신·설정 | `device` | 센서 MAC 명부. 표시 이름·위치·화면 표시·실시간 적용 모델, 마지막 수신 정보 | MAC당 1행 |
 | 장치·수신·설정 | `packet` | 초음파 수신 원본(1,292바이트 H 프레임 HEX). 지우지 않는다 | 패킷당 1행 |
 | 장치·수신·설정 | `sensor_config` | MAC별 마지막 설정 JSON(웹이 보낸 MODE 명령 + `S/#` retain 수신) | MAC당 1행 |
-| 장치·수신·설정 | `app_setting` | 전역 JSON 설정(`mqtt`, `ultrasonic_db`, `auto_infer`, `ultra_collect_pending`) | 키당 1행 |
+| 장치·수신·설정 | `app_setting` | 전역 JSON 설정(`mqtt`, `ultrasonic_db`, `auto_infer`, `ultra_collect_pending`, `ultra_stat_baseline`) | 키당 1행 |
 | 진단모델·추론 | `ai_model` | 진단모델(공용 `default` 1건 + 센서별 학습 모델) | 모델당 1행 |
 | 진단모델·추론 | `ai_model_packet` | 모델 학습에 쓴 `packet.id` | (모델, 패킷)당 1행 |
 | 진단모델·추론 | `ai_infer` | 추론 결과. 실시간(`auto`)과 테스트(`manual`)를 함께 둔다 | 추론 1회당 1행 |
@@ -130,7 +130,6 @@ erDiagram
 | `freq_start_khz`, `freq_end_khz` | `REAL` | `NULL` | 첫·마지막 bin 주파수(25.0 / 88.8 kHz) |
 | `set_key` | `TEXT` | `NOT NULL` | `'H\|{mac}\|{received_at}'` |
 | `set_no` | `INTEGER` | `NULL` | 쓰지 않음(`NULL`) |
-| `source` | `TEXT` | `NOT NULL DEFAULT ''` | `''`(실시간 수신) |
 
 - **인덱스:** `idx_packet_mac_time (mac, received_at)`, `idx_packet_mac_type_time (mac, sensor_type, received_at)`
 
@@ -141,7 +140,7 @@ erDiagram
 | 열 | 타입 | 제약 / 기본값 | 설명 |
 | --- | --- | --- | --- |
 | `mac` | `TEXT` | `PRIMARY KEY` | 센서 MAC |
-| `action` | `TEXT` | `NOT NULL` | 기록 출처(`'초음파 MODE 0'`, `'초음파 MODE 1'`, `'retain 수신'`) |
+| `action` | `TEXT` | `NOT NULL` | 기록 출처(`'초음파 MODE 0'`, `'초음파 MODE 1'`, `'retain 수신'`, retain 삭제 시 `'… · 브로커 retain 없음'`) |
 | `payload` | `TEXT` | `NOT NULL` | 설정 JSON(예: `{"MODE":0,"SENSING_PERIOD":"600"}`) |
 | `updated_at` | `TEXT` | `NOT NULL` | 마지막 갱신 시각 |
 
@@ -165,6 +164,7 @@ erDiagram
 | `ultrasonic_db` | `{"offset_db": 63.4, "corrections": [[kHz, dB], ...]}` | 63.4 + Knowles NM 13점 | 추정 dB SPL 기준 상수와 주파수 보정(kHz 순, 직선 보간). 바뀌면 통계 전체 재집계 |
 | `auto_infer` | `{"enabled": true}` | `true` | 실시간 자동 추론 전체 ON/OFF |
 | `ultra_collect_pending` | `{MAC: {"since", "packets", "source", "payload"}}` | `{}` | 수집(MODE 1) retain 자동 삭제 대기. 그 MAC 데이터 2건을 받으면 retain을 지우고 항목을 뺀다. MODE 0·retain 삭제 시 해제 |
+| `ultra_stat_baseline` | `{"days": 7, "starts": {MAC: "YYYY-MM-DDTHH:00:00"}}` | `{"days": 7, "starts": {}}` | 초음파 통계 ΔdB 기준 기간(1~90일, 기본 7일)과 센서별 기준 시작 시각 |
 
 ---
 
@@ -188,8 +188,8 @@ erDiagram
 | `created_at` | `TEXT` | `NOT NULL` | 생성 시작 시각 |
 | `trained_at` | `TEXT` | `NULL` | 학습 완료 시각 |
 | `train_scores` | `TEXT` | `NOT NULL DEFAULT ''` | AI 서버가 준 검증 점수 목록(JSON 배열, 최대 2,000개, 소수 6자리). 설정 > 진단모델의 분포 그래프용. 기본 모델은 빈 값 |
-| `train_seconds` | `REAL` | | 학습에 실제로 걸린 시간(초). 예상 시간 보정에 쓴다 |
-| `train_estimate` | `REAL` | | 학습을 시작할 때 계산한 예상 시간(초, 보정 포함) |
+| `train_seconds` | `REAL` | `NULL` | 학습에 실제로 걸린 시간(초). 예상 시간 보정에 쓴다 |
+| `train_estimate` | `REAL` | `NULL` | 학습을 시작할 때 계산한 예상 시간(초, 보정 포함) |
 
 **공용 기본 모델(`default`)**
 
@@ -313,7 +313,7 @@ erDiagram
 
 ### 3.12 `ultra_stat` — 초음파 매시간 통계
 
-[ultra_stats.py](../web_ultrasonic/src/ultra_stats.py)가 `packet` 스펙트럼을 지금 `ultrasonic_db` 보정값으로 환산해 MAC × 1시간마다 1행 저장한다. 통계 화면(`/dashboard`)은 이 표만 읽고 원본을 다시 계산하지 않는다.
+[ultra_stats.py](../web_ultrasonic/src/ultra_stats.py)가 `packet` 스펙트럼을 지금 `ultrasonic_db` 보정값으로 환산해 MAC × 1시간마다 1행 저장한다. 통계 화면(`/dashboard`, 현재 숨김)은 이 표만 읽고 원본을 다시 계산하지 않는다.
 
 | 열 | 타입 | 제약 / 기본값 | 설명 |
 | --- | --- | --- | --- |
@@ -373,8 +373,8 @@ erDiagram
 
 | 기능 | 읽기 | 쓰기 | 비고 |
 | --- | --- | --- | --- |
-| MQTT 초음파 수신 (`monitor_service`) | - | `device`, `packet` | 패킷마다 commit 후 `auto-infer` 큐에 넣음 |
-| 설정 retain 수신·MODE 명령 (`monitor_service`) | `sensor_config` | `device`, `sensor_config` | `CONFIG ?` 제외 |
+| MQTT 초음파 수신 (`monitor_service`) | - | `device`, `packet`, `app_setting`(`ultra_collect_pending`) | 패킷마다 commit 후 `auto-infer` 큐에 넣음. MODE 1 대기 카운트 갱신 |
+| 설정 retain 수신·MODE 명령 (`monitor_service`) | `sensor_config` | `device`, `sensor_config`, `app_setting`(`ultra_collect_pending`) | `CONFIG ?` 제외 |
 | 수신 연결 기억 | `app_setting` | `app_setting`(`mqtt`) | 서버 시작 때 자동 재연결 |
 | 실시간 자동 추론 (`auto-infer` 워커) | `app_setting`, `device`, `ai_model`, `packet` | `ai_infer`(`auto`) | 이름 있는 센서만, `active_model_id`로 모델 선택 |
 | 진단모델 데이터 확인·그래프 | `device`, `packet`, `ai_infer`, `ai_model`, `app_setting` | - | 원본 HEX → M·추정 dB SPL |
@@ -383,9 +383,9 @@ erDiagram
 | 모델 관리(설정 > 진단모델) | `ai_model`, `ai_model_packet`, `ai_infer`, `device` | `ai_model`, `device`, (삭제 시 `ai_infer`, `ai_model_packet`) | 이름·임계치·실시간 적용·삭제 |
 | dB 환산 설정 | `app_setting` | `app_setting`(`ultrasonic_db`) | 저장하면 통계 전체 재집계 |
 | 매시간 통계 (`ultra_stats`) | `packet`, `app_setting`, `ultra_stat*` | `ultra_stat`, `ultra_stat_cursor`, `ultra_stat_meta` | 매시 증분, 보정 변경 시 전체 |
-| 통계 화면 (`/dashboard`) | `device`, `ultra_stat`, `ultra_stat_meta`, `app_setting` | - | 원본 재계산 없음 |
+| 통계 화면 (`/dashboard`, 현재 숨김) / API | `device`, `ultra_stat`, `ultra_stat_meta`, `app_setting` | `app_setting`(`ultra_stat_baseline`) | 원본 재계산 없음. ΔdB 기준 저장 시 `app_setting` 갱신 |
 | 센서 현황 (`/api/site/status`) | `device`, `sensor_config`, `packet`, `ai_infer`, `ai_model`, `floor_plan`, `sensor_placement`, `site_state`, `site_state_history` | - | 실시간(`auto`) 결과만 |
-| 1분 상태 감시 (`site_watch`) | 센서 현황과 같음 | `site_state`, `site_state_history` | 수신 중일 때만 |
+| 1분 상태 감시 (`site-watch`) | 센서 현황과 같음 | `site_state`, `site_state_history` | 수신 중일 때만 |
 | 설정 화면 장치·평면도 | `device`, `ai_model`, `app_setting`, `floor_plan`, `sensor_placement` | `device`, `app_setting`, `ai_model`, `floor_plan`, `sensor_placement` | 사진·평면도 이미지 파일은 `site_files/` |
 
 ---
@@ -397,4 +397,4 @@ erDiagram
 2. **`ModelService.__init__()`:**
    - 학습 도중 서버가 꺼져 남은 `status = 'training'` 행을 `'failed'`로 정리한다(`_fail_orphan_training`).
    - 기본 모델 파일 복사(Docker 첫 실행)와 기본 모델 행 등록을 한다.
-3. **`UltraStatsService.start_hourly_scheduler()`:** 집계 안 된 패킷이 있거나 보정 해시가 다르면 백그라운드에서 집계한다.
+3. **`UltraStatsService.start_hourly_scheduler()`:** 한 번도 집계되지 않았거나(`updated_at` 없음) 보정·계산 버전 해시(`config_hash`)가 다르면 백그라운드에서 즉시 집계한다. 이후에는 매시 정각 폴링에서 증분 집계한다.

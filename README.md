@@ -4,42 +4,42 @@
 
 **Python 버전: 3.11** (모든 폴더)
 
-| 폴더                    | 역할                                                                                | 상태                  |
-| ----------------------- | ----------------------------------------------------------------------------------- | --------------------- |
-| `web_db/`               | 센서 웹 서버(진동 + 초음파). 센서 명령·수신 규칙은 수신기 V070과 같다(2026-12-11 `web_mqtt`를 합치고 지움) | 운영 중               |
-| `web_ultrasonic/`       | 초음파 전용 웹. AI 진단모델(학습·테스트·실시간 자동 추론), 추정 dB SPL, 초음파 통계 | 개발 중               |
-| `ai_server/`            | AI 판정 서버(초음파 + 진동 + 진단 실험)                                             |                       |
-| `ai_server_ultrasonic/` | 초음파만 남긴 가벼운 AI 판정 서버(`web_ultrasonic`이 씀)                            |                       |
-| `program/`              | 데스크톱 프로그램(PySide6, 개발·검증용)과 패킷 규격                                 |                       |
+| 폴더                    | 역할                                                                                | 상태    |
+| ----------------------- | ----------------------------------------------------------------------------------- | ------- |
+| `web_db/`               | 센서 웹 서버(진동 + 초음파). 센서 명령·수신 규칙은 수신기 V070과 같다               | 운영 중 |
+| `web_ultrasonic/`       | 초음파 전용 웹. AI 진단모델(학습·테스트·실시간 자동 추론), 추정 dB SPL, 초음파 통계 | 개발 중 |
+| `ai_server/`            | AI 판정 서버(초음파 + 진동 + 진단 실험)                                             |         |
+| `ai_server_ultrasonic/` | 초음파만 남긴 가벼운 AI 판정 서버(`web_ultrasonic`이 씀)                            |         |
+| `program/`              | 데스크톱 프로그램(PySide6, 개발·검증용)과 패킷 규격                                 |         |
 
 ## 1. 폴더
 
 ### `web_db/` — 센서 웹 서버 (FastAPI + SQLite, 로컬 8081 · Docker 8060)
 
-| 파일·폴더                                                | 내용                                                                                           |
-| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `server.py`                                              | 진입점 (`uvicorn web_db.server:app`)                                                           |
-| `src/`                                                   | 서버 코드 (MQTT 수신·CSV/DB 저장·통계·API)                                                     |
-| `front/`                                                 | 화면 (센서 현황, 수신 모니터, 데이터 분석, 통계, 설정)                                         |
+| 파일·폴더                                                | 내용                                                                                |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `server.py`                                              | 진입점 (`uvicorn web_db.server:app`)                                                |
+| `src/`                                                   | 서버 코드 (MQTT 수신·CSV/DB 저장·통계·API)                                          |
+| `front/`                                                 | 화면 (센서 현황, 수신 모니터, 데이터 분석, 통계, 설정)                              |
 | `requirements.txt`                                       | 웹 서버 패키지 (Docker 이미지도 이것만 설치. `web_ultrasonic`도 같은 패키지로 돈다) |
-| `Dockerfile`                                             | 웹 이미지 (빌드 기준 폴더는 저장소 루트, 아래 3 참고)                                          |
-| `mems_lsb_scale.json`, `mems_frequency_sensitivity.json` | MEMS 1 LSB당 g, 주파수·감도 보정                                                               |
-| `sensor.sqlite`, `site_files/`                           | 로컬 실행 때 DB, 평면도·센서 사진 (git에 안 올림)                                              |
+| `Dockerfile`                                             | 웹 이미지 (빌드 기준 폴더는 저장소 루트, 아래 3 참고)                               |
+| `mems_lsb_scale.json`, `mems_frequency_sensitivity.json` | MEMS 1 LSB당 g, 주파수·감도 보정                                                    |
+| `sensor.sqlite`, `site_files/`                           | 로컬 실행 때 DB, 평면도·센서 사진 (git에 안 올림)                                   |
 
 MEMS 보정 JSON 두 개는 웹이 읽고 쓰는 파일이다. 로컬 실행 때는 여기 있는 파일을 쓰고, Docker에서는 `/data`의 파일을 쓴다(없으면 이 파일이 기본값).
 
 ### `web_ultrasonic/` — 초음파 전용 웹 (FastAPI + SQLite)
 
-| 파일·폴더        | 내용                                                                                                                             |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `server.py`      | 진입점 (`uvicorn web_ultrasonic.server:app`)                                                                                     |
-| `src/`           | 수신(초음파만, 진동 패킷은 로그만), 진단모델(`model_service.py`), dB 환산(`ultrasonic_db.py`), 통계(`ultra_stats.py`), 센서 현황 |
-| `front/`         | 화면: 센서 현황 `/`, 센서 수신 모니터 `/receiver`, 진단모델 `/model`, 통계 `/dashboard`, 설정 `/settings`                        |
-| `models/`        | 진단모델 파일. 기본 모델 `default.ckpt`, `default_prototype.npy`만 git에 올리고, 학습한 `model_{id}.*`는 안 올림                 |
-| `sensor.sqlite*` | 로컬 실행 때 DB (git에 안 올림)                                                                                                  |
-| `site_files/`    | 로컬 실행 때 평면도·센서 사진                                                                                                    |
-| `data_csv_web/`  | 로컬 실행 때 수신 CSV (git에 안 올림)                                                                                            |
-| `Dockerfile`, `docker-compose.yml`, `requirements.txt` | Docker 이미지(웹)와 웹 + AI 두 컨테이너 구성, 웹 패키지 목록 (아래 3.1)                                    |
+| 파일·폴더                                              | 내용                                                                                                                             |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| `server.py`                                            | 진입점 (`uvicorn web_ultrasonic.server:app`)                                                                                     |
+| `src/`                                                 | 수신(초음파만, 진동 패킷은 로그만), 진단모델(`model_service.py`), dB 환산(`ultrasonic_db.py`), 통계(`ultra_stats.py`), 센서 현황 |
+| `front/`                                               | 화면: 센서 현황 `/`, 센서 수신 모니터 `/receiver`, 진단모델 `/model`, 통계 `/dashboard`, 설정 `/settings`                        |
+| `models/`                                              | 진단모델 파일. 기본 모델 `default.ckpt`, `default_prototype.npy`만 git에 올리고, 학습한 `model_{id}.*`는 안 올림                 |
+| `sensor.sqlite*`                                       | 로컬 실행 때 DB (git에 안 올림)                                                                                                  |
+| `site_files/`                                          | 로컬 실행 때 평면도·센서 사진                                                                                                    |
+| `data_csv_web/`                                        | 로컬 실행 때 수신 CSV (git에 안 올림)                                                                                            |
+| `Dockerfile`, `docker-compose.yml`, `requirements.txt` | Docker 이미지(웹)와 웹 + AI 두 컨테이너 구성, 웹 패키지 목록 (아래 3.1)                                                          |
 
 AI 서버(`ai_server_ultrasonic`)가 꺼져 있어도 수신·저장은 된다. 진단모델 학습·테스트와 실시간 자동 추론만 멈춘다.
 
@@ -75,26 +75,26 @@ AI 서버(`ai_server_ultrasonic`)가 꺼져 있어도 수신·저장은 된다. 
 
 ### 그 밖
 
-| 파일·폴더                   | 내용                                                                               |
-| --------------------------- | ---------------------------------------------------------------------------------- |
-| `docker/make_bundle.py`     | 웹 이미지 빌드 + 저장 → `docker-bundle/` (`sensor-web.tar` + `docker-compose.yml`) |
-| `docker/entrypoint.sh`      | 컨테이너 시작 스크립트 (CSV 폴더 주인으로 실행)                                    |
-| `docker-compose.yml`        | 운영 서버에서 웹 컨테이너 띄우는 파일 (포트 8060 → 컨테이너 안 8060)               |
+| 파일·폴더                          | 내용                                                                                                                  |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `docker/make_bundle.py`            | 웹 이미지 빌드 + 저장 → `docker-bundle/` (`sensor-web.tar` + `docker-compose.yml`)                                    |
+| `docker/entrypoint.sh`             | 컨테이너 시작 스크립트 (CSV 폴더 주인으로 실행)                                                                       |
+| `docker-compose.yml`               | 운영 서버에서 웹 컨테이너 띄우는 파일 (포트 8060 → 컨테이너 안 8060)                                                  |
 | `docker/make_bundle_ultrasonic.py` | 초음파 웹 + AI 이미지 빌드 + 저장 → `docker-bundle-ultrasonic/` (`sensor-ultra.tar` + `docker-compose.yml`, 아래 3.1) |
-| `docker-bundle/`, `deploy/` | 빌드 결과, 운영에 가져갈 설정 DB (git에 안 올림)                                   |
-| `data_csv_web/`             | 로컬 실행 때 `web_db`가 쌓는 수신 CSV (git에 안 올림)                              |
-| `docs/`                     | 문서 (아래 4)                                                                      |
-| `.venv/`                    | 웹 + 데스크톱 프로그램 가상환경 (git에 안 올림)                                    |
+| `docker-bundle/`, `deploy/`        | 빌드 결과, 운영에 가져갈 설정 DB (git에 안 올림)                                                                      |
+| `data_csv_web/`                    | 로컬 실행 때 `web_db`가 쌓는 수신 CSV (git에 안 올림)                                                                 |
+| `docs/`                            | 문서 (아래 4)                                                                                                         |
+| `.venv/`                           | 웹 + 데스크톱 프로그램 가상환경 (git에 안 올림)                                                                       |
 
 ## 2. 이 PC에서 실행
 
 가상환경은 셋이다.
 
-| 가상환경                     | 쓰는 곳                      |
-| ---------------------------- | ---------------------------- |
-| 루트 `.venv`                 | 웹 세 개와 데스크톱 프로그램 |
-| `ai_server\.venv`            | `ai_server`                  |
-| `ai_server_ultrasonic\.venv` | `ai_server_ultrasonic`       |
+| 가상환경                     | 쓰는 곳                                                  |
+| ---------------------------- | -------------------------------------------------------- |
+| 루트 `.venv`                 | 웹 두 개(`web_db`, `web_ultrasonic`)와 데스크톱 프로그램 |
+| `ai_server\.venv`            | `ai_server`                                              |
+| `ai_server_ultrasonic\.venv` | `ai_server_ultrasonic`                                   |
 
 AI 서버는 torch 등으로 1 GB가 넘고 운영에서도 웹과 다른 이미지라 따로 둔다.
 
@@ -112,7 +112,7 @@ ai_server_ultrasonic\.venv\Scripts\python.exe -m pip install -r ai_server_ultras
 **웹 서버** (저장소 루트에서. 둘 다 프로세스 하나로만 띄운다 — `--workers`를 늘리지 않는다. MQTT 수신·통계·자동 추론 스레드가 한 프로세스에 있다.)
 
 ```bat
-.venv\Scripts\python.exe -m uvicorn web_db.server:app --host 0.0.0.0 --port 8081
+.venv\Scripts\python.exe -m uvicorn web_db.server:app --host 127.0.0.1 --port 8081
 .venv\Scripts\python.exe -m uvicorn web_ultrasonic.server:app --host 127.0.0.1 --port 8083
 ```
 
@@ -176,24 +176,24 @@ docker load -i sensor-ultra.tar
 docker compose up -d --force-recreate
 ```
 
-| 항목 | 내용 |
-| --- | --- |
-| 파일 | `web_ultrasonic/Dockerfile`, `ai_server_ultrasonic/Dockerfile`(각각 옆의 `Dockerfile.dockerignore`), `web_ultrasonic/docker-compose.yml` |
-| 데이터 | 서버의 `./sensor_web_ultrasonic/` 한 폴더: DB, `site_files/`, `data_csv_web/`, `models/` |
-| 모델 폴더 | 웹 `/data/models`와 AI `/data/models`가 같은 서버 폴더(`./sensor_web_ultrasonic/models`)다. 웹이 요청에 이 경로를 넣어 보낸다 |
-| 기본 모델 | 웹 이미지에 담겨 있다. `models/`에 없을 때만 첫 실행에 복사한다(덮어쓰지 않음) |
-| 포트 | 웹만 8083을 연다. AI 서버는 compose 안에서만 보인다(`AI_SERVER_URL=http://ultra-ai:8000`) |
-| 같이 두기 | `sensor-web`(8060, `./sensor_web_db`)과 이름·폴더·포트가 겹치지 않는다 |
-| MQTT | 화면에서 연결할 때 브로커 주소를 넣는다. 같은 서버의 브로커면 `host.docker.internal` |
-| 메모리 | AI 서버는 워커 8개(추론 4 + 학습 4)가 각자 torch를 올린다. 모자라면 `fast_server.py`의 `INFER_WORKERS`, `TRAIN_WORKERS`를 줄인다 |
+| 항목      | 내용                                                                                                                                     |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| 파일      | `web_ultrasonic/Dockerfile`, `ai_server_ultrasonic/Dockerfile`(각각 옆의 `Dockerfile.dockerignore`), `web_ultrasonic/docker-compose.yml` |
+| 데이터    | 서버의 `./sensor_web_ultrasonic/` 한 폴더: DB, `site_files/`, `data_csv_web/`, `models/`                                                 |
+| 모델 폴더 | 웹 `/data/models`와 AI `/data/models`가 같은 서버 폴더(`./sensor_web_ultrasonic/models`)다. 웹이 요청에 이 경로를 넣어 보낸다            |
+| 기본 모델 | 웹 이미지에 담겨 있다. `models/`에 없을 때만 첫 실행에 복사한다(덮어쓰지 않음)                                                           |
+| 포트      | 웹만 8083을 연다. AI 서버는 compose 안에서만 보인다(`AI_SERVER_URL=http://ultra-ai:8000`)                                                |
+| 같이 두기 | `sensor-web`(8060, `./sensor_web_db`)과 이름·폴더·포트가 겹치지 않는다                                                                   |
+| MQTT      | 화면에서 연결할 때 브로커 주소를 넣는다. 같은 서버의 브로커면 `host.docker.internal`                                                     |
+| 메모리    | AI 서버는 워커 8개(추론 4 + 학습 4)가 각자 torch를 올린다. 모자라면 `fast_server.py`의 `INFER_WORKERS`, `TRAIN_WORKERS`를 줄인다         |
 
 ## 4. 문서 (`docs/`)
 
 파일 이름 앞에 프로그램 이름을 붙였다. 이름이 없는 문서는 여러 프로그램이 함께 쓰는 이론·절차다.
 
-| 프로그램 | 문서 |
-| --- | --- |
-| web_db | [구성과 데이터흐름](docs/web_db-구성과-데이터흐름.md) · [기능상세](docs/web_db-기능상세.md) · [화면정리](docs/web_db-화면정리.md) · [DB명세서](docs/web_db-DB명세서.md) · [프로그램 반영현황](docs/web_db-프로그램-반영현황.md) |
-| web_ultrasonic | [구성과 데이터흐름](docs/web_ultrasonic-구성과-데이터흐름.md) · [기능상세](docs/web_ultrasonic-기능상세.md) · [화면정리](docs/web_ultrasonic-화면정리.md) · [DB명세서](docs/web_ultrasonic-DB명세서.md) |
-| ai_server | [구성과 API](docs/ai_server-구성과-API.md) |
-| 공통 | [단위환산](docs/단위환산.md) · [초음파 FFT → dB SPL 변환](docs/초음파-FFT-dBSPL-변환.md) · [운영 배포 절차](docs/운영-배포-절차.md) |
+| 프로그램       | 문서                                                                                                                                                                                                                            |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| web_db         | [구성과 데이터흐름](docs/web_db-구성과-데이터흐름.md) · [기능상세](docs/web_db-기능상세.md) · [화면정리](docs/web_db-화면정리.md) · [DB명세서](docs/web_db-DB명세서.md) · [프로그램 반영현황](docs/web_db-프로그램-반영현황.md) |
+| web_ultrasonic | [구성과 데이터흐름](docs/web_ultrasonic-구성과-데이터흐름.md) · [기능상세](docs/web_ultrasonic-기능상세.md) · [화면정리](docs/web_ultrasonic-화면정리.md) · [DB명세서](docs/web_ultrasonic-DB명세서.md)                         |
+| ai_server      | [구성과 API](docs/ai_server-구성과-API.md)                                                                                                                                                                                      |
+| 공통           | [단위환산](docs/단위환산.md) · [초음파 FFT → dB SPL 변환](docs/초음파-FFT-dBSPL-변환.md) · [운영 배포 절차](docs/운영-배포-절차.md)                                                                                             |
