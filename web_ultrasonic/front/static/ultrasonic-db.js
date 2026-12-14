@@ -175,24 +175,48 @@
 
   async function load() {
     const response = await fetch("/api/analysis/ultrasonic-db");
-    const data = await response.json();
+    const data = await readJson(response);
+    if (!response.ok) throw new Error(data.detail || "설정을 읽지 못했습니다");
     defaults = data.default || defaults;
     fill(data.config || defaults);
   }
 
   async function save(config) {
-    const { response, data } = await postJson("/api/analysis/ultrasonic-db", { config });
-    if (!response.ok) {
-      setNote(data.detail || "저장 실패", "bad");
-      return;
+    try {
+      const { response, data } = await postJson("/api/analysis/ultrasonic-db", { config });
+      if (!response.ok) {
+        setNote(data.detail || "저장 실패", "bad");
+        return;
+      }
+      fill(data.config);
+      setNote(`저장했습니다 · 기준 ${data.config.offset_db} dB · 보정 ${data.config.corrections.length}점 · 수신 모니터·진단모델에 함께 적용`, "ok");
+      if (typeof window.onUltrasonicDbSaved === "function") window.onUltrasonicDbSaved();
+    } catch (error) {
+      setNote(`저장 요청 실패: ${error.message || "서버 응답 없음"}`, "bad");
     }
-    fill(data.config);
-    setNote(`저장했습니다 · 기준 ${data.config.offset_db} dB · 보정 ${data.config.corrections.length}점 · 수신 모니터·진단모델에 함께 적용`, "ok");
-    if (typeof window.onUltrasonicDbSaved === "function") window.onUltrasonicDbSaved();
   }
 
   document.getElementById("ultraDbSave").addEventListener("click", () => {
-    const offset = offsetBox.value.trim() === "" ? defaults.offset_db : Number(offsetBox.value);
+    const offsetRaw = offsetBox.value.trim();
+    const offset = offsetRaw === "" ? defaults.offset_db : Number(offsetRaw);
+    if (!Number.isFinite(offset) || offset < -200 || offset > 300) {
+      setNote("기준 상수는 -200~300 사이 숫자여야 합니다", "bad");
+      offsetBox.focus();
+      return;
+    }
+    const inputs = rowsBox.querySelectorAll("input[data-index]");
+    const nextPoints = [];
+    for (const input of inputs) {
+      const idx = Number(input.dataset.index);
+      const val = Number(input.value);
+      if (input.value.trim() === "" || !Number.isFinite(val) || Math.abs(val) > 120) {
+        setNote(`${points[idx][0]} kHz 보정 dB는 -120~120 사이 숫자여야 합니다`, "bad");
+        input.focus();
+        return;
+      }
+      nextPoints.push([points[idx][0], val]);
+    }
+    points = nextPoints;
     save({ offset_db: offset, corrections: points });
   });
   document.getElementById("ultraDbReset").addEventListener("click", () => {

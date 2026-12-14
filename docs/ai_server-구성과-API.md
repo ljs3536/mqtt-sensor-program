@@ -4,7 +4,7 @@ AI 판정 서버는 두 가지다. 둘 다 FastAPI(기본 포트 8000, torch CPU
 
 | 서버 | 쓰는 곳 | API |
 | --- | --- | --- |
-| `ai_server_ultrasonic` | `web_ultrasonic`(진단모델 학습·테스트, 실시간 자동 추론) | `/infer`, `/update`, `/update/cancel`, `/update/running` |
+| `ai_server_ultrasonic` | `web_ultrasonic`(진단모델 학습·테스트, 실시간 자동 추론) | `/infer`, `/update`, `/update/cancel`, `/update/running`, `/health` |
 | `ai_server` | 초음파 + 진동 + 진단 실험 전체(LDMS와 같은 구성) | `/infer`, `/update`, `/vibe/infer`, `/vibe/update`, `/diag/train`, `/diag/infer` |
 
 웹 쪽에서 어떻게 부르는지는 [web_ultrasonic-구성과-데이터흐름.md](web_ultrasonic-구성과-데이터흐름.md) 6장, 학습 규칙은 [web_ultrasonic-기능상세.md](web_ultrasonic-기능상세.md) 3장.
@@ -26,8 +26,8 @@ ai_server\.venv\Scripts\python.exe -m uvicorn ai_server.fast_server:app --host 1
 
 | 풀 | 워커 수 | 응답 제한(환경변수, 기본) |
 | --- | --- | --- |
-| 초음파 추론 `/infer` | 4 | `FAST_INFER_TIMEOUT` 30초 |
-| 초음파 학습 `/update` | 4 | `FAST_UPDATE_TIMEOUT` — `ai_server_ultrasonic` 3600초(웹 학습 제한과 맞춤), `ai_server` 1200초 |
+| 초음파 추론 `/infer` | `ai_server_ultrasonic` 2(`FAST_INFER_WORKERS`, 1~8), `ai_server` 4 | `FAST_INFER_TIMEOUT` — `ai_server_ultrasonic` 60초(첫 모델 로딩 여유), `ai_server` 30초 |
+| 초음파 학습 `/update` | `ai_server_ultrasonic` 1(`FAST_TRAIN_WORKERS`, 1~4), `ai_server` 4 | `FAST_UPDATE_TIMEOUT` — `ai_server_ultrasonic` 3600초(웹 학습 제한과 맞춤), `ai_server` 1200초 |
 | 진동 추론·학습 `/vibe/*` (`ai_server`만) | 4 / 4 | 30초 / 1200초 |
 | 진단 실험 `/diag/*` (`ai_server`만) | 1 / 1 | 학습 `FAST_DIAG_TRAIN_TIMEOUT` 600초, 추론 30초 |
 
@@ -36,10 +36,12 @@ ai_server\.venv\Scripts\python.exe -m uvicorn ai_server.fast_server:app --host 1
 - 워커 출력은 별도 스레드가 줄 단위로 읽어 큐에 넣고, 요청은 그 큐를 시간 제한을 두고 기다린다. 넘기면 워커를 다시 띄우고 `{"ok": false, "error": "TIMEOUT(..s)"}`.
 - 요청 전에 이전 요청에서 남은 줄을 버린다(응답이 다른 요청에 섞이지 않게).
 - 빈 워커를 먼저 쓴다. 모두 바쁘면 제한 시간만큼 기다리고 `BUSY`.
-- 죽은 워커는 다음 요청 때 다시 띄우고, 서버를 끌 때 워커 프로세스도 정리한다.
+- 죽은 워커는 다음 요청 때 다시 띄우고, 서버를 끌 때 워커 프로세스도 정리한다. `ai_server_ultrasonic`은 요청이 끝날 때 워커가 죽어 있으면(학습 취소 등) 그 자리에서 바로 다시 띄운다.
+- `ai_server_ultrasonic` 워커는 `OMP_NUM_THREADS`·`MKL_NUM_THREADS`·`OPENBLAS_NUM_THREADS`(기본 2)로 torch 스레드 수를 제한한다. 워커 여러 개가 CPU를 서로 빼앗지 않게 하려는 것이다.
 - 워커와 서버 출력은 UTF-8로 고정한다(Windows에서 출력을 파일로 돌려도 cp949 인코딩 오류가 나지 않게).
 - **학습 취소(`ai_server_ultrasonic`만):** `/update/cancel {"location"}`이 그 학습을 하던 워커를 끝낸다. 진행 중이던 `/update`는 `CANCELLED`로 끝난다. `/update/running`은 학습 중인 location 목록.
 - 모델 폴더는 요청마다 웹이 경로를 알려 준다. 그래서 서버 시작 때 예열 추론은 하지 않는다.
+- **상태 확인(`ai_server_ultrasonic`만):** `GET /health` → `{ok, infer_workers: {alive, total}, train_workers: {alive, total}}`. 추론·학습 풀 중 하나라도 살아 있는 워커가 0개면 503. Docker `HEALTHCHECK`가 이 주소를 부른다.
 
 ## 3. 초음파 학습·추론 (`/update`, `/infer`)
 

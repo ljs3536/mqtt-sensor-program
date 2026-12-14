@@ -12,10 +12,20 @@
 set -e
 
 CSV_DIR=/data/data_csv_web
-mkdir -p /data "$CSV_DIR"
+mkdir -p /data
 
-uid=$(stat -c %u "$CSV_DIR")
-gid=$(stat -c %g "$CSV_DIR")
+# data_csv_web가 이미 있으면 그 주인, 아직 없으면 /data 주인을 따라간다(운영자가 /data만 먼저 만든 경우 root 폴백 방지).
+if [ -d "$CSV_DIR" ]; then
+  uid=$(stat -c %u "$CSV_DIR")
+  gid=$(stat -c %g "$CSV_DIR")
+else
+  uid=$(stat -c %u /data)
+  gid=$(stat -c %g /data)
+  mkdir -p "$CSV_DIR"
+  if [ "$(id -u)" = "0" ] && [ "$uid" != "0" ]; then
+    chown "$uid:$gid" "$CSV_DIR"
+  fi
+fi
 
 if [ "$(id -u)" = "0" ] && [ "$uid" != "0" ]; then
   # DB 폴더 자체와 그 안의 파일(CSV 폴더는 빼고)을 같은 주인으로.

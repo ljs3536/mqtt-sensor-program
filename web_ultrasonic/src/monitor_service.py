@@ -10,8 +10,10 @@
 from __future__ import annotations
 
 import json
+import socket
 import threading
 import time
+import uuid
 from collections import deque
 from datetime import datetime
 
@@ -114,6 +116,8 @@ class MonitorService:
         self.store = store
         self._on_packet = on_packet
         self.lock = threading.Lock()
+        self._conn_lock = threading.Lock()
+        self._log_lock = threading.Lock()
         self.client = None
         self.logs = deque(maxlen=200)
         self.messages = 0
@@ -154,11 +158,12 @@ class MonitorService:
 
     def log(self, text):
         """시각을 붙여 로그 한 줄을 남긴다. 200줄을 넘으면 오래된 줄부터 버린다."""
-        self.logs.append(f"{time.strftime('%H:%M:%S')} {text}")
+        with self._log_lock:
+            self.logs.append(f"{time.strftime('%H:%M:%S')} {text}")
 
     def clear_logs(self):
         """화면의 수신 로그만 비운다. 저장된 패킷과 CSV는 그대로다."""
-        with self.lock:
+        with self._log_lock:
             self.logs.clear()
 
     def _remember(self, topic, obj):
@@ -260,10 +265,16 @@ class MonitorService:
         index = _envelope_index(record["y"])
         config = ultrasonic_db.current()
         level = ultrasonic_db.to_db_spl(record["x"], record["y"], config)
+        level_arr = np.asarray(level, dtype=np.float64)
+        db_y = (
+            [None if not np.isfinite(v) else round(float(v), 6) for v in level_arr[index]]
+            if level_arr.size
+            else []
+        )
         return {
             "x": _take(record["x"], index, x_axis=True),
             "y": _take(record["y"], index),
-            "db_y": _take(level, index),
+            "db_y": db_y,
             "x_label": "Frequency (kHz)",
             "y_label": "FFT 크기 M (센서 원본)",
             "db_label": ultrasonic_db.UNIT_LABEL,
@@ -277,6 +288,8 @@ class MonitorService:
         paho의 네트워크 스레드(loop_start)에서 메시지마다 불린다. 여기서 시간이 오래 걸리면
         다음 메시지 수신과 keepalive 응답이 늦어진다. 그래서 무거운 통계 계산은 하지 않는다.
         """
+        if _client is not self.client:
+            return
         with self.lock:
             self.messages += 1
         # retain 삭제는 S/{MAC}에 빈 메시지다(이 웹의 수집 retain 삭제, 다른 프로그램의 삭제). S/# 구독으로 되돌아오므로
@@ -319,43 +332,49 @@ class MonitorService:
           꺼져 있어도 예외 없이 paho가 계속 다시 시도하고, 붙는 순간 _on_connect가 구독한다.
         """
         qos = subscribe_qos(qos)
-        self.disconnect()
-        client = mqtt_client(f"web-monitor-{int(time.time())}")
-        client.on_message = self._on_message
-        client.on_disconnect = self._on_disconnect
-        client.on_connect = self._on_connect
-        # 다시 붙기 시도 간격: 1초에서 시작해 최대 30초.
-        client.reconnect_delay_set(min_delay=1, max_delay=30)
-        topics = [item.strip() for item in str(topic).replace(";", ",").split(",") if item.strip()]
-        if "S/#" not in topics:
-            topics.append("S/#")
-        self._topics = topics
-        # 새 연결이면 브로커가 남은 retain을 처음부터 다시 보낸다. 이전 연결(다른 브로커일 수도 있음)의 값은 버린다.
-        with self.lock:
-            self.configs = {}
-            self.retain_state = {}
-            self.connected_at = ""
-        self.client = client
-        self.origin = origin
-        self.host, self.port, self.topic = host, int(port), topic
-        self.qos = qos
-        if background:
-            client.connect_async(host, int(port), keepalive=30)
-        else:
-            try:
-                client.connect(host, int(port), keepalive=30)
-            except Exception:
-                self.client = None
-                raise
-        client.loop_start()
-        self.csv.enabled = bool(csv_enabled)
-        folder = self.csv.start_session() if csv_enabled else None
-        # 수동 연결은 connect가 성공했으니 바로 연결 상태. 자동 연결은 _on_connect가 켠다.
-        self.connected = not background
-        self.mode = "MQTT"
+        port_int = int(port)
+        with self._conn_lock:
+            self._disconnect_locked()
+            client = mqtt_client(f"web-monitor-{int(time.time())}-{uuid.uuid4().hex[:6]}")
+            client.on_message = self._on_message
+            client.on_disconnect = self._on_disconnect
+            client.on_connect = self._on_connect
+            # 다시 붙기 시도 간격: 1초에서 시작해 최대 30초.
+            client.reconnect_delay_set(min_delay=1, max_delay=30)
+            topics = [item.strip() for item in str(topic).replace(";", ",").split(",") if item.strip()]
+            if "S/#" not in topics:
+                topics.append("S/#")
+            self._topics = topics
+            # 새 연결이면 브로커가 남은 retain을 처음부터 다시 보낸다. 이전 연결(다른 브로커일 수도 있음)의 값은 버린다.
+            with self.lock:
+                self.configs = {}
+                self.retain_state = {}
+                self.connected_at = ""
+            self.client = client
+            self.origin = origin
+            self.host, self.port, self.topic = host, port_int, topic
+            self.qos = qos
+            if background:
+                client.connect_async(host, port_int, keepalive=30)
+            else:
+                try:
+                    # 수동 연결 시 응답 없는 호스트에 오래 묶이지 않도록 TCP 연결을 먼저 확인한다(8초).
+                    with socket.create_connection((host, port_int), timeout=8):
+                        pass
+                    client.connect(host, port_int, keepalive=30)
+                except Exception:
+                    self.client = None
+                    self.origin = ""
+                    raise
+            client.loop_start()
+            self.csv.enabled = bool(csv_enabled)
+            folder = self.csv.start_session() if csv_enabled else None
+            # 수동 연결은 connect가 성공했으니 바로 연결 상태. 자동 연결은 _on_connect가 켠다.
+            self.connected = not background
+            self.mode = "MQTT"
         self.log(
             f"MQTT {'자동 ' if origin == 'auto' else ''}연결 {'시도 ' if background else ''}"
-            f"{host}:{port} 구독={', '.join(topics)} QoS={qos}"
+            f"{host}:{port_int} 구독={', '.join(topics)} QoS={qos}"
         )
         if folder:
             self.log(f"CSV 저장 시작 {folder}")
@@ -424,19 +443,27 @@ class MonitorService:
         self.connected = False
         self.log(f"MQTT 연결 끊김 {reason} (자동으로 다시 붙기를 시도합니다)")
 
-    def disconnect(self):
-        """MQTT 연결과 CSV 저장 세션을 닫는다."""
-        if self.client is not None:
+    def _disconnect_locked(self):
+        client = self.client
+        self.client = None
+        if client is not None:
             try:
-                self.client.loop_stop()
-                self.client.disconnect()
+                client.disconnect()
             except Exception:
                 pass
-            self.client = None
+            try:
+                client.loop_stop()
+            except Exception:
+                pass
         self.csv.close_session()
         self.connected = False
         self.mode = ""
         self.origin = ""
+
+    def disconnect(self):
+        """MQTT 연결과 CSV 저장 세션을 닫는다."""
+        with self._conn_lock:
+            self._disconnect_locked()
 
     def _require_connection(self, macs):
         """명령을 보낼 수 있는 상태인지 본다. 연결과 대상 MAC이 있어야 한다."""
@@ -539,20 +566,25 @@ class MonitorService:
             self._collect_save()
             if item["packets"] < COLLECT_CONFIRM_PACKETS:
                 return
+            since = item.get("since", "")
             self._clearing.add(mac)
-        threading.Thread(target=self._collect_clear_async, args=(mac,), daemon=True).start()
+        threading.Thread(target=self._collect_clear_async, args=(mac, since), daemon=True).start()
 
-    def _collect_clear_async(self, mac):
+    def _collect_clear_async(self, mac, since):
         """자동 삭제 스레드. 실패하면 대기를 남겨 두고 다음 데이터가 올 때 다시 시도한다."""
         try:
-            self.clear_retain(mac, f"수집 retain 자동 삭제(센서 데이터 {COLLECT_CONFIRM_PACKETS}건 확인)")
+            self.clear_retain(
+                mac,
+                f"수집 retain 자동 삭제(센서 데이터 {COLLECT_CONFIRM_PACKETS}건 확인)",
+                expected_since=since,
+            )
         except Exception as exc:
             self.log(f"S/{mac} 수집 retain 자동 삭제 실패: {exc} (다음 데이터에서 다시 시도)")
         finally:
             with self._collect_lock:
                 self._clearing.discard(mac)
 
-    def clear_retain(self, mac, label="retain 삭제(수동)"):
+    def clear_retain(self, mac, label="retain 삭제(수동)", expected_since=None):
         """S/{MAC}의 retain을 지운다: 빈 메시지를 QoS 1·retain으로 보내고 PUBACK을 기다린다(규격 1.8 'Retained 삭제').
 
         sensor_config는 마지막 설정(수집이면 MODE 1)을 그대로 두고 action만 바꾼다. 지금 켜진 센서는 그 설정으로
@@ -562,10 +594,16 @@ class MonitorService:
         self._require_connection([mac] if mac else [])
         # 빈 메시지가 S/#로 되돌아오면 _on_message가 대기·현재 설정을 먼저 지울 수 있으므로, 보내기 전에 마지막 설정을 잡아 둔다.
         with self._collect_lock:
-            payload = dict((self._collect.get(mac) or {}).get("payload") or {})
+            pending = self._collect.get(mac)
+            if expected_since is not None and (pending is None or pending.get("since") != expected_since):
+                return ""
+            payload = dict((pending or {}).get("payload") or {})
         with self.lock:
             payload = payload or dict(self.configs.get(mac) or {})
-        info = self.client.publish(f"S/{mac}", b"", qos=COMMAND_QOS, retain=True)
+        client = self.client
+        if client is None:
+            raise ValueError("먼저 MQTT에 연결하세요")
+        info = client.publish(f"S/{mac}", b"", qos=COMMAND_QOS, retain=True)
         if info.rc != mqtt.MQTT_ERR_SUCCESS:
             raise RuntimeError(f"{label} S/{mac} 전송 실패 rc={info.rc}")
         info.wait_for_publish(timeout=PUBACK_TIMEOUT_S)
@@ -609,7 +647,6 @@ class MonitorService:
                 "qos": self.qos,
                 "active": self.client is not None,
                 "messages": self.messages,
-                "logs": list(self.logs),
                 "devices": list(self.devices),
                 "arrivals": {key: dict(value) for key, value in self.device_stats.items()},
                 "graph_devices": names,
@@ -620,6 +657,8 @@ class MonitorService:
                 "csv_saved": self.csv.saved,
                 "csv_errors": self.csv.errors,
             }
+        with self._log_lock:
+            payload["logs"] = list(self.logs)
         try:
             payload["names"] = self.store.display_names()
         except Exception:

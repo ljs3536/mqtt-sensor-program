@@ -1,11 +1,19 @@
 import argparse
 import os
 import json
+import re
 import sys
 from collections import OrderedDict
 
 import numpy as np
 import torch
+
+_TORCH_THREADS = int(os.environ.get("OMP_NUM_THREADS", "2") or 2)
+if _TORCH_THREADS > 0:
+    torch.set_num_threads(_TORCH_THREADS)
+
+_SAFE_LOCATION = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
+EXPECTED_BINS = 320
 
 try:
     from .model_ultrasonic_cnn import Classifier
@@ -60,6 +68,8 @@ def parse_signal_text(text: str) -> np.ndarray:
     # 2026-12-10(LDMS A-4): NaN/Inf가 섞이면 점수가 NaN이 된다. 받지 않고 오류로 돌려준다.
     if arr.size == 0 or not np.isfinite(arr).all():
         raise ValueError('추론 데이터에 비어 있거나 유효하지 않은 값(NaN/Inf)이 있습니다')
+    if arr.size != EXPECTED_BINS:
+        raise ValueError(f'추론 데이터 길이는 {EXPECTED_BINS}개여야 합니다 (현재 {arr.size}개)')
     return arr
 
 
@@ -96,7 +106,9 @@ def main():
         try:
             payload = json.loads(line)
 
-            location = payload['location']
+            location = str(payload['location'] or '').strip()
+            if not _SAFE_LOCATION.match(location) or '..' in location:
+                raise ValueError('유효하지 않은 location 형식입니다')
             sensor_data = payload['sensorData']
             url = payload['url']
 

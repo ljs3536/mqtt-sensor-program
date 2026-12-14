@@ -49,7 +49,7 @@ def _check_writable(folder):
     except OSError as exc:
         raise SystemExit(
             f"[sensor-web] 데이터 폴더에 쓸 수 없습니다: {folder} ({exc.strerror}). "
-            f"서버 PC에서 그 폴더의 주인·권한을 확인하세요(예: sudo chown -R $(id -u):$(id -g) sensor_web_ultrasonic data_csv_web)."
+            f"서버 PC에서 그 폴더의 주인·권한을 확인하세요(예: sudo chown -R $(id -u):$(id -g) sensor_web_ultrasonic)."
         ) from None
 
 

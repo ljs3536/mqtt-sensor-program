@@ -18,14 +18,32 @@
 - GET  /api/site/mqtt          마지막 수신 연결 값(수신 모니터 '연결' 때 저장, 서버 재시작 때 다시 연결).
 """
 
+import os
+
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
 from web_ultrasonic.src import site_status
 from web_ultrasonic.src.runtime import monitor, store
 from web_ultrasonic.src.site_watch import receiver_info
+from web_ultrasonic.src.store_site import PLAN_MAX_BYTES
 
 router = APIRouter()
+
+
+async def _read_upload_limited(file: UploadFile, max_bytes: int = PLAN_MAX_BYTES) -> bytes:
+    """업로드 파일을 1MB 청크로 읽어 크기 초과 시 메모리 적재 전에 차단한다."""
+    chunks = []
+    total = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise ValueError(f"파일 크기는 {max_bytes // (1024 * 1024)}MB 이하여야 합니다")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _receiver():
@@ -103,8 +121,8 @@ def sensor_photo_get(mac: str):
 @router.post("/api/site/sensors/{mac}/photo")
 async def sensor_photo_put(mac: str, file: UploadFile = File(...)):
     """센서 사진 올리기(있으면 바꾸기). 돌려주는 photo는 대문이 쓰는 주소와 같다."""
-    data = await file.read()
     try:
+        data = await _read_upload_limited(file)
         version = store.save_sensor_photo(mac, file.filename, data)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
@@ -129,12 +147,15 @@ def site_plans():
 
 @router.get("/api/site/plans/{plan_id}/image")
 def site_plan_image(plan_id: int):
-    """평면도 이미지. 없으면 404."""
+    """평면도 이미지. 없으면 404. SVG 포함 스크립트 실행을 막기 위해 CSP/nosniff 헤더를 붙인다."""
     found = store.floor_plan_file(plan_id)
     if found is None:
         raise HTTPException(404, "평면도가 없습니다")
     path, media = found
-    return FileResponse(path, media_type=media)
+    headers = {"X-Content-Type-Options": "nosniff"}
+    if media == "image/svg+xml":
+        headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    return FileResponse(path, media_type=media, headers=headers)
 
 
 @router.post("/api/site/plans")
@@ -146,7 +167,7 @@ async def site_plan_create(
 ):
     """평면도를 새로 추가한다(맨 뒤 탭). 응답에 새 id(created)를 넣어 화면이 그 탭을 연다."""
     try:
-        data = await file.read()
+        data = await _read_upload_limited(file)
         plan = store.create_floor_plan(name, file.filename, data, width, height)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
@@ -162,7 +183,7 @@ async def site_plan_image_replace(
 ):
     """그 평면도의 이미지만 바꾼다. 이름과 센서 위치(비율)는 그대로."""
     try:
-        data = await file.read()
+        data = await _read_upload_limited(file)
         store.replace_floor_plan_image(plan_id, file.filename, data, width, height)
     except KeyError:
         raise HTTPException(404, "평면도가 없습니다") from None
@@ -203,8 +224,15 @@ def site_placements(body: dict):
     return {"placements": items}
 
 
-# qos: 수신 구독 QoS(수신기 V057 기본 1). 2026-11-20 전에 저장한 값에는 없어서 이 기본값을 쓴다.
-DEFAULT_MQTT = {"host": "127.0.0.1", "port": 1883, "topic": "D/#", "qos": 1, "csv": True, "auto": False}
+# qos: 수신 구독 QoS(기본 1). Docker에서는 DEFAULT_MQTT_HOST=host.docker.internal 주입 가능.
+DEFAULT_MQTT = {
+    "host": os.environ.get("DEFAULT_MQTT_HOST", "127.0.0.1").strip() or "127.0.0.1",
+    "port": 1883,
+    "topic": "D/#",
+    "qos": 1,
+    "csv": True,
+    "auto": False,
+}
 
 
 @router.get("/api/site/mqtt")

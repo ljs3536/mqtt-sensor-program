@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 import threading
 import time
 from datetime import datetime, timedelta
@@ -294,6 +295,7 @@ class UltraStatsService:
     def __init__(self, store):
         self.store = store
         self.stats_lock = threading.Lock()
+        self._rebuild_lock = threading.Lock()
         self._rebuilding = False
         self._scheduler = None
         self._stop_event = threading.Event()
@@ -403,15 +405,15 @@ class UltraStatsService:
             if not full_rebuild and stored is not None and stored["value"] and stored["value"] != cfg_hash:
                 full_rebuild = True
 
-            self._rebuilding = full_rebuild
+            with self._rebuild_lock:
+                self._rebuilding = full_rebuild
             processed = 0
             failed = 0
             try:
                 if full_rebuild:
-                    with self.store.lock:
+                    with self.store.transaction():
                         self.store._conn.execute("DELETE FROM ultra_stat")
                         self.store._conn.execute("DELETE FROM ultra_stat_cursor")
-                        self.store._conn.commit()
 
                 with self.store.lock:
                     macs = [
@@ -422,15 +424,20 @@ class UltraStatsService:
                     ]
 
                 for mac in macs:
+                    if self._stop_event.is_set():
+                        break
                     p_cnt, f_cnt = self._aggregate_mac(mac, db_config)
                     processed += p_cnt
                     failed += f_cnt
 
-                now = _iso()
-                self._set_meta("config_hash", cfg_hash, now)
-                self._set_meta("updated_at", now, now)
+                if not self._stop_event.is_set():
+                    now = _iso()
+                    self._set_meta("config_hash", cfg_hash, now)
+                    self._set_meta("updated_at", now, now)
+                else:
+                    now = self.updated_at()
                 return {
-                    "ok": True,
+                    "ok": not self._stop_event.is_set(),
                     "full_rebuild": full_rebuild,
                     "macs": len(macs),
                     "processed": processed,
@@ -438,7 +445,8 @@ class UltraStatsService:
                     "updated_at": now,
                 }
             finally:
-                self._rebuilding = False
+                with self._rebuild_lock:
+                    self._rebuilding = False
 
     def _aggregate_mac(self, mac, db_config):
         processed = 0
@@ -449,7 +457,7 @@ class UltraStatsService:
             ).fetchone()
             cursor_id = 0 if cur_row is None else int(cur_row["through_id"])
 
-        while True:
+        while not self._stop_event.is_set():
             with self.store.lock:
                 rows = self.store._conn.execute(
                     """SELECT id, received_at, sensor_data_hex
@@ -489,7 +497,7 @@ class UltraStatsService:
                 buckets[hour] = merge_hour_row(buckets.get(hour), item)
 
             now = _iso()
-            with self.store.lock:
+            with self.store.transaction():
                 for hour, added in buckets.items():
                     ex = self.store._conn.execute(
                         "SELECT * FROM ultra_stat WHERE mac=? AND hour=?", (mac, hour)
@@ -536,7 +544,6 @@ class UltraStatsService:
                        ON CONFLICT(mac) DO UPDATE SET through_id=excluded.through_id, updated_at=excluded.updated_at""",
                     (mac, max_id, now),
                 )
-                self.store._conn.commit()
 
             cursor_id = max_id
             if len(rows) < BATCH_ROWS:
@@ -546,14 +553,19 @@ class UltraStatsService:
 
     def start_rebuild_async(self, full_rebuild=True):
         """백그라운드 스레드로 통계 재계산을 시작한다(보정값 저장·수동 재계산)."""
-        if self._rebuilding:
-            return False
+        with self._rebuild_lock:
+            if self._rebuilding:
+                return False
+            self._rebuilding = True
 
         def _run():
             try:
                 self.update_statistics(full_rebuild=full_rebuild)
-            except Exception:
-                pass
+            except Exception as exc:
+                print(f"[ultra_stats] 통계 재계산 오류: {exc}", file=sys.stderr)
+            finally:
+                with self._rebuild_lock:
+                    self._rebuilding = False
 
         threading.Thread(target=_run, name="ultra-stats-rebuild", daemon=True).start()
         return True
@@ -577,8 +589,8 @@ class UltraStatsService:
                     self.update_statistics(full_rebuild=False)
                 elif stored is None or stored["value"] != cfg_hash:
                     self.update_statistics(full_rebuild=True)
-            except Exception:
-                pass
+            except Exception as exc:
+                print(f"[ultra_stats] 초기 집계 오류: {exc}", file=sys.stderr)
 
             while not self._stop_event.wait(SCHEDULER_POLL_S):
                 try:
@@ -586,15 +598,19 @@ class UltraStatsService:
                     hour_now = datetime.now().strftime("%Y-%m-%dT%H")
                     if last.replace(" ", "T")[:13] < hour_now:
                         self.update_statistics(full_rebuild=False)
-                except Exception:
+                except Exception as exc:
+                    print(f"[ultra_stats] 매시간 집계 오류: {exc}", file=sys.stderr)
                     continue
 
         self._scheduler = threading.Thread(target=_loop, name="ultra-hourly-stats", daemon=True)
         self._scheduler.start()
         return self._scheduler
 
-    def stop_scheduler(self):
+    def stop_scheduler(self, timeout=2.0):
         self._stop_event.set()
+        if self._scheduler is not None and self._scheduler.is_alive():
+            self._scheduler.join(timeout=timeout)
+        self._scheduler = None
 
     # ---------------- 대시보드 조회 ----------------
     @staticmethod

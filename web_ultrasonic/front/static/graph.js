@@ -610,7 +610,13 @@ const GraphView = (() => {
     const actions = [
       ["X축 확대", () => applyZoom(plot, "x", { x: (plot.scales.x.min + plot.scales.x.max) / 2 }, 0.75)],
       ["X축 축소", () => applyZoom(plot, "x", { x: (plot.scales.x.min + plot.scales.x.max) / 2 }, 1.35)],
-      ["전체 보기", () => { if (typeof plot.resetZoom === "function") plot.resetZoom(); }],
+      ["전체 보기", () => {
+        plot.$lockX = false;
+        plot.$lockY = false;
+        if (typeof plot.resetZoom === "function") plot.resetZoom();
+        const target = document.querySelector("#axisTarget");
+        if (target) target.dispatchEvent(new Event("change"));
+      }],
     ];
     if (plot.$pin) actions.push(["커서 해제", () => clearPin(plot)]);
     actions.forEach(([label, run]) => {
@@ -779,7 +785,11 @@ const GraphView = (() => {
     const targetBox = document.querySelector("#axisTarget");
     const lockX = document.querySelector("#lockX");
     const lockY = document.querySelector("#lockY");
-    if (!targetBox || !lockX || !lockY) return;
+    const xMin = document.querySelector("#xMin");
+    const xMax = document.querySelector("#xMax");
+    const yMin = document.querySelector("#yMin");
+    const yMax = document.querySelector("#yMax");
+    if (!targetBox || !lockX || !lockY || !xMin || !xMax || !yMin || !yMax) return;
     const chosen = () => charts[targetBox.value] || Object.values(charts)[0];
     const sync = () => {
       const plot = chosen();

@@ -43,6 +43,7 @@
 | `AI_SERVER_URL` | AI 서버 주소. 기본 `http://127.0.0.1:8000` |
 | `AI_MODEL_DIR` | AI 서버가 보는 모델 폴더 경로. 웹과 AI 서버의 경로가 다를 때만 준다 |
 | `AI_TRAIN_TIMEOUT_S` | 학습 제한 시간(기본 3600초) |
+| `DEFAULT_MQTT_HOST` | 저장된 수신 연결 값이 없을 때 수신 모니터 Broker 칸의 기본값(기본 `127.0.0.1`, Docker compose는 `host.docker.internal`) |
 
 git에는 `web_ultrasonic/sensor.sqlite*`와 `web_ultrasonic/models/*`(학습한 모델)를 올리지 않는다. 기본 모델 `models/default.ckpt`, `models/default_prototype.npy`만 예외다(폴더째 `models/`로 무시하면 예외가 먹지 않으므로 `models/*`로 쓴다).
 
@@ -110,7 +111,7 @@ git에는 `web_ultrasonic/sensor.sqlite*`와 `web_ultrasonic/models/*`(학습한
 2. 진동 패킷(samplerate·numofsample이 있는 패킷)은 디코드·저장하지 않고 MAC마다 한 번 "진동 패킷은 받지 않습니다" 로그만 남긴다(DB·CSV·MAC 목록에도 넣지 않음).
 3. 초음파 H 프레임(헤더 12 + float32 LE 320개 = 1,292바이트)을 FFT 크기 M 320점으로 푼다.
 4. 같은 패킷을 CSV(MAC마다 `{MAC}_ULTRASONIC_sensorData_hex.csv`, `_decoded_samples.csv`, 연결마다 `YYYYMMDD_HHMMSS/` 폴더)와 `packet` 표(원본 HEX 그대로)에 넣는다. dB 환산은 저장할 때 하지 않고 그래프·통계를 계산할 때만 한다.
-5. 저장 직후 `(packet_id, mac)`를 자동 추론 큐에 넣는다(이름이 등록되지 않은 센서는 `auto-infer` 워커에서 건너뛴다, 5.2).
+5. 저장 직후 `(packet_id, mac)`를 자동 추론 큐에 넣는다. 전체 자동 추론이 꺼져 있거나, 이름이 등록되지 않았거나, 추론을 끈(`active_model_id = 0`) 센서는 큐에 넣지 않는다(5.2).
 6. 메모리의 최신 스펙트럼을 수신 모니터 그래프로 보낸다(M과 추정 dB SPL).
 7. `S/{MAC}` 설정은 `sensor_config`에 남기고(바뀐 경우만), 수집(MODE 1) retain 자동 삭제 대기를 센다([기능상세 1.3](web_ultrasonic-기능상세.md)).
 
@@ -121,7 +122,7 @@ git에는 `web_ultrasonic/sensor.sqlite*`와 `web_ultrasonic/models/*`(학습한
 3. 결과를 `ai_infer`에 `source = 'auto'`로 기록한다(점수, 추론 때 임계치, 판정).
 4. 센서 현황 상태와 카드에 바로 반영된다.
 
-AI 서버가 꺼져 있어도 수신·저장은 영향이 없다. 오류 로그는 30초에 한 번만, 모델 파일이 없으면 센서·모델마다 한 번만 알린다. 이름 없는 MAC과 형식이 잘못된 패킷은 건너뛰고, '화면 표시'를 끈 센서는 추론한다.
+AI 서버가 꺼져 있어도 수신·저장은 영향이 없다. 오류 로그는 30초에 한 번만, 모델 파일이 없으면 센서·모델마다 한 번만 알린다. 이름 없는 MAC·추론을 끈 센서는 큐에 들어가지 않고, 형식이 잘못된 패킷은 워커에서 건너뛴다. '화면 표시'를 끈 센서는 추론한다. 큐가 가득 차면(200건) 그 패킷은 건너뛰고 로그를 남긴다.
 
 ### 5.3 모델 만들기(학습)
 
@@ -153,6 +154,7 @@ AI 서버가 꺼져 있어도 수신·저장은 영향이 없다. 오류 로그�
 
 | 경로 | 기능 |
 | --- | --- |
+| `GET /api/health` | 상태 확인. DB를 건드리지 않고 `{ok: true}`만 돌려준다(Docker `HEALTHCHECK`용) |
 | `POST /api/monitor/connect`, `disconnect`, `logs/clear` · `GET /api/monitor/state` | 수신 연결, 상태, 최신 스펙트럼 |
 | `POST /api/monitor/command` | 초음파 MODE 적용(`apply`), 설정 조회(`query`), retain 삭제(`clear`). MAC 1대만 |
 | `GET /api/db/devices`, `profile` · `POST/DELETE /api/db/device-name` · `POST /api/db/device-visible` | 장치 |

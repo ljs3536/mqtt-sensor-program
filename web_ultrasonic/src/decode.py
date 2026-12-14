@@ -77,6 +77,9 @@ def classify_ultrasonic(obj, topic=""):
     sensor_data = obj.get("sensorData")
     if not isinstance(sensor_data, str) or not sensor_data.strip():
         return False
+    # 진동 패킷(samplerate·numofsample 포함)이 D/ 토픽으로 유입돼도 초음파로 오인하지 않는다.
+    if is_vibration_packet(obj):
+        return False
 
     topic_lower = str(topic or "").lower()
     if "ultrasonic" in topic_lower or "/ultra" in topic_lower:
@@ -140,7 +143,7 @@ def decode_ultrasonic_samples(sensor_hex):
     if not isinstance(sensor_hex, str):
         raise ValueError("ULTRASONIC sensorData가 문자열이 아닙니다.")
 
-    sensor_hex = sensor_hex.strip()
+    sensor_hex = "".join(sensor_hex.split())
     if len(sensor_hex) % 2:
         raise ValueError("ULTRASONIC sensorData HEX 길이가 홀수입니다.")
 
@@ -165,6 +168,8 @@ def decode_ultrasonic_samples(sensor_hex):
     restored_hex = raw.hex().upper()
     min_khz = int(restored_hex[16:18], 16)
     interval_hz = int(restored_hex[18:20], 16)
+    if interval_hz <= 0:
+        raise ValueError(f"ULTRASONIC intervalHz가 0 이하입니다: {interval_hz}")
 
     payload = raw[12:]
     samples = np.frombuffer(
@@ -177,6 +182,8 @@ def decode_ultrasonic_samples(sensor_hex):
         raise ValueError(
             f"ULTRASONIC float 개수 불일치: {len(samples)} / expected 320"
         )
+    if not np.all(np.isfinite(samples)):
+        raise ValueError("ULTRASONIC 샘플에 유효하지 않은 값(NaN/Inf)이 있습니다.")
 
     freq_khz = (
         float(min_khz)

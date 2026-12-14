@@ -23,4 +23,11 @@ ai_server
 web_db/Dockerfile
 docker-data
 docker-bundle
+docker-bundle-ultrasonic
 docker/make_bundle.py
+sensor-web.tar
+ai_server_ultrasonic/.venv
+web_ultrasonic/sensor.sqlite*
+web_ultrasonic/data_csv_web
+web_ultrasonic/site_files
+web_ultrasonic/models/model_*

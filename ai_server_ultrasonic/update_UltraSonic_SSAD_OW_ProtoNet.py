@@ -14,6 +14,14 @@ import torch
 import lightning.pytorch as pl
 import random
 import math
+import re
+
+_TORCH_THREADS = int(os.environ.get("OMP_NUM_THREADS", "2") or 2)
+if _TORCH_THREADS > 0:
+    torch.set_num_threads(_TORCH_THREADS)
+
+_SAFE_LOCATION = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
+EXPECTED_BINS = 320
 
 random.seed(42)
 np.random.seed(42)
@@ -61,6 +69,8 @@ def parse_signal_text(text: str) -> np.ndarray:
     # 2026-12-10(LDMS A-4): NaN/Inf가 하나라도 섞이면 모델 값이 NaN이 되므로 받지 않는다.
     if arr.size == 0 or not np.isfinite(arr).all():
         raise ValueError('학습 데이터에 비어 있거나 유효하지 않은 값(NaN/Inf)이 있습니다')
+    if arr.size != EXPECTED_BINS:
+        raise ValueError(f'학습 데이터 길이는 {EXPECTED_BINS}개여야 합니다 (현재 {arr.size}개)')
     return arr
 
 
@@ -142,7 +152,7 @@ class BaseTrainer(pl.LightningModule):
         support_logits = logits[:self.n_support]
         prototypes = support_logits.mean(0)
         query_logits = logits[self.n_support:]
-        dists = euclidean_dist(query_logits, prototypes)
+        dists = euclidean_dist(query_logits, prototypes).clamp(min=1e-6)
         query_labels = torch.LongTensor([0] * self.n_query + [1] * self.n_query).to(signals.device)
         loss = (dists ** (1 - 2 * query_labels)).sum()
         return loss
@@ -160,18 +170,26 @@ def main():
             random.seed(42)
             np.random.seed(42)
             torch.manual_seed(42)
-            location = payload['location']
+            location = str(payload['location'] or '').strip()
+            if not _SAFE_LOCATION.match(location) or '..' in location:
+                raise ValueError('유효하지 않은 location 형식입니다')
             sensor_data_list = payload['sensorData']
             # 2026-12-02: saveUrl이 없으면 LDMS 폴더(C:/LDMS/...)에 몰래 쓰던 기본값을 없앴다. 저장 위치는 부르는 쪽이 정한다.
             save_url = payload.get('saveUrl')
             if not save_url:
                 raise ValueError('saveUrl(모델 저장 폴더)이 필요합니다')
             # 2026-12-02 web_ultrasonic 진단모델 화면: 학습 값을 요청으로 받는다. 없으면 예전 고정값(LDMS와 같음).
-            n_filters = int(payload.get('nFilters') or 20)
-            n_support = int(payload.get('nSupport') or 5)
-            n_query = int(payload.get('nQuery') or 8)
-            lr = float(payload.get('lr') or 5.0e-05)
-            max_epochs = int(payload.get('epochs') or 20)
+            def _opt_int(key, default):
+                v = payload.get(key)
+                return default if v is None or v == '' else int(v)
+            def _opt_float(key, default):
+                v = payload.get(key)
+                return default if v is None or v == '' else float(v)
+            n_filters = _opt_int('nFilters', 20)
+            n_support = _opt_int('nSupport', 5)
+            n_query = _opt_int('nQuery', 8)
+            lr = _opt_float('lr', 5.0e-05)
+            max_epochs = _opt_int('epochs', 20)
             if min(n_filters, n_support, n_query, max_epochs) < 1 or not (0 < lr < 1):
                 raise ValueError('nFilters·nSupport·nQuery·epochs는 1 이상, lr은 0과 1 사이여야 합니다')
 
@@ -212,6 +230,8 @@ def main():
             if not np.isfinite(val_scores).all() or not np.isfinite(prototype.numpy()).all():
                 raise ValueError('검증 점수나 prototype에 유효하지 않은 값(NaN/Inf)이 있어 모델을 저장하지 않습니다')
             threshold = calc_threshold(val_scores)
+            if not np.isfinite(threshold) or threshold <= 0:
+                raise ValueError('검증 점수로 유효한 임계치를 계산할 수 없습니다(데이터가 모두 동일하거나 0일 수 있습니다)')
 
             # 검증에 쓴 모델을 그대로 저장한다(다시 학습하면 점수 크기가 달라져 임계치와 맞지 않음).
             # 임시 파일에 쓴 뒤 바꿔치기(추론 워커가 쓰다 만 파일을 읽지 않도록), prototype은 ckpt 안에도 넣는다(model_io).

@@ -47,6 +47,11 @@ def _write_temp(target_path, writer):
             writer(f)
             f.flush()
             os.fsync(f.fileno())
+        # Linux에서 tempfile.mkstemp()는 0600으로 생성되므로, non-root 웹/운영자도 읽고 백업할 수 있게 0644로 맞춘다.
+        try:
+            os.chmod(tmp_path, 0o644)
+        except OSError:
+            pass
     except BaseException:
         _remove_quietly(tmp_path)
         raise

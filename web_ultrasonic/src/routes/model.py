@@ -12,7 +12,7 @@ def _run(func, *args):
     """입력 오류는 400, AI 서버 문제는 502로 돌려준다."""
     try:
         return func(*args)
-    except ValueError as exc:
+    except (ValueError, TypeError) as exc:
         raise HTTPException(400, str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(502, str(exc)) from exc

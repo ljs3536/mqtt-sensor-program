@@ -18,7 +18,7 @@ function note(text) {
 /** 실시간 자동 추론 상태·기본 모델(default) 상태를 불러와 표시한다. */
 async function loadAutoInferStatus() {
   const response = await fetch("/api/model/status");
-  const data = await response.json();
+  const data = await readJson(response);
   if (!response.ok) throw new Error(data.detail || "자동 추론 상태 조회 실패");
   const ai = data.ai || {};
   const auto = data.auto_infer || {};
@@ -79,12 +79,7 @@ if (saveDefaultThresholdBtn) {
  * 위치(device.location)는 센서 현황 카드 등에 보인다.
  */
 async function saveDevice(mac, name, location) {
-  const response = await fetch("/api/db/device-name", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ mac, display_name: name, location }),
-  });
-  const data = await response.json();
+  const { response, data } = await postJson("/api/db/device-name", { mac, display_name: name, location });
   if (!response.ok) throw new Error(data.detail || "이름 저장 실패");
   return { name: data.display_name, location: data.location || "" };
 }
@@ -157,13 +152,15 @@ function photoCell(item) {
       const form = new FormData();
       form.append("file", blob, name);
       const response = await fetch(`/api/site/sensors/${encodeURIComponent(item.mac)}/photo`, { method: "POST", body: form });
-      const data = await response.json();
+      const data = await readJson(response);
       if (!response.ok) throw new Error(data.detail || "사진 올리기 실패");
       note(`${item.mac} 사진을 저장했습니다. 센서 현황에서 그 센서를 누르면 보입니다.`);
       await load();
     } catch (error) {
       note(error.message);
       pick.disabled = false;
+    } finally {
+      input.value = "";
     }
   };
   if (item.photo) {
@@ -173,14 +170,18 @@ function photoCell(item) {
     remove.textContent = "삭제";
     remove.onclick = async () => {
       if (!confirm(`${item.mac} 사진을 지웁니다.`)) return;
-      const response = await fetch(`/api/site/sensors/${encodeURIComponent(item.mac)}/photo`, { method: "DELETE" });
-      const data = await response.json();
-      if (!response.ok) {
-        note(data.detail || "사진 삭제 실패");
-        return;
+      try {
+        const response = await fetch(`/api/site/sensors/${encodeURIComponent(item.mac)}/photo`, { method: "DELETE" });
+        const data = await readJson(response);
+        if (!response.ok) {
+          note(data.detail || "사진 삭제 실패");
+          return;
+        }
+        note(`${item.mac} 사진을 지웠습니다.`);
+        await load();
+      } catch (error) {
+        note(`사진 삭제 요청 실패: ${error.message || "서버 응답 없음"}`);
       }
-      note(`${item.mac} 사진을 지웠습니다.`);
-      await load();
     };
     cell.appendChild(remove);
   }
@@ -303,14 +304,18 @@ function appendRow(item) {
       ? `${item.mac} 표시 이름을 지웁니다. 수신 기록은 남습니다.`
       : `${item.mac} 은 수신 기록이 없어 목록에서도 빠집니다.`;
     if (!confirm(message)) return;
-    const response = await fetch(`/api/db/device-name?mac=${encodeURIComponent(item.mac)}`, { method: "DELETE" });
-    const data = await response.json();
-    if (!response.ok) {
-      note(data.detail || "이름 삭제 실패");
-      return;
+    try {
+      const response = await fetch(`/api/db/device-name?mac=${encodeURIComponent(item.mac)}`, { method: "DELETE" });
+      const data = await readJson(response);
+      if (!response.ok) {
+        note(data.detail || "이름 삭제 실패");
+        return;
+      }
+      note(data.removed ? `${data.mac} 을 목록에서 뺐습니다.` : `${data.mac} 이름을 지웠습니다.`);
+      await load();
+    } catch (error) {
+      note(`이름 삭제 요청 실패: ${error.message || "서버 응답 없음"}`);
     }
-    note(data.removed ? `${data.mac} 을 목록에서 뺐습니다.` : `${data.mac} 이름을 지웠습니다.`);
-    await load();
   };
   deviceRows.appendChild(tr);
 }
@@ -321,10 +326,10 @@ async function load() {
     fetch("/api/db/devices"),
     fetch("/api/model/models").catch(() => null),
   ]);
-  const data = await devResp.json();
+  const data = await readJson(devResp);
   if (!devResp.ok) throw new Error(data.detail || "장치 목록 실패");
   if (modResp && modResp.ok) {
-    allModels = await modResp.json();
+    allModels = await readJson(modResp).catch(() => []);
   } else {
     allModels = [];
   }
@@ -369,9 +374,11 @@ function showTab(name) {
   const tab = TABS.includes(name) ? name : "devices";
   document.querySelectorAll("[data-tab]").forEach((button) => button.classList.toggle("active", button.dataset.tab === tab));
   document.querySelectorAll("[data-panel]").forEach((panel) => (panel.hidden = panel.dataset.panel !== tab));
+  if (tab !== "models" && window.ModelManage && window.ModelManage.stop) window.ModelManage.stop();
   // 두 탭이 같은 장치 정보를 보이므로, 탭을 열 때마다 서버 값으로 다시 그린다(다른 탭에서 바꾼 것 반영).
   if (tab === "devices") load().catch((error) => note(error.message));
   if (tab === "display") loadDisplay().catch((error) => displayNote(error.message));
+  if (tab === "plan" && window.SitePage && window.SitePage.refresh) window.SitePage.refresh();
   if (tab === "models" && window.ModelManage) window.ModelManage.load();
 }
 document.querySelectorAll("[data-tab]").forEach((button) => {
@@ -442,7 +449,7 @@ function displayRow(item) {
 /** 장치 표시 표를 다시 그린다. 이름 있는 센서 먼저(이름순), 이름 없는 MAC은 아래. */
 async function loadDisplay() {
   const response = await fetch("/api/db/devices");
-  const data = await response.json();
+  const data = await readJson(response);
   if (!response.ok) throw new Error(data.detail || "장치 목록 실패");
   const named = (item) => !!String(item.display_name || "").trim();
   data.sort((a, b) => (named(b) - named(a)) || String(a.display_name || a.mac).localeCompare(String(b.display_name || b.mac), "ko"));

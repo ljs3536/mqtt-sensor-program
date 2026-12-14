@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from datetime import datetime
@@ -19,6 +20,7 @@ from web_ultrasonic.src import site_status
 
 CHECK_SECONDS = 60
 _thread = None
+_stop = threading.Event()
 
 
 def receiver_info(monitor):
@@ -43,12 +45,12 @@ def check_once(store, monitor, now=None):
 
 
 def _loop(store, monitor):
-    while True:
+    while not _stop.is_set():
         try:
             check_once(store, monitor)
-        except Exception:
-            pass  # 한 번 실패해도 스레드는 살려 두고 다음 확인을 기다린다.
-        time.sleep(CHECK_SECONDS)
+        except Exception as exc:
+            print(f"[site-watch] 상태 기록 오류: {exc}", file=sys.stderr, flush=True)
+        _stop.wait(CHECK_SECONDS)
 
 
 def start_site_watch(store, monitor):
@@ -56,6 +58,16 @@ def start_site_watch(store, monitor):
     global _thread
     if _thread is not None and _thread.is_alive():
         return _thread
+    _stop.clear()
     _thread = threading.Thread(target=_loop, args=(store, monitor), name="site-watch", daemon=True)
     _thread.start()
     return _thread
+
+
+def stop_site_watch(timeout=2.0):
+    """서버 종료 시 상태 기록 스레드를 멈춘다."""
+    global _thread
+    _stop.set()
+    if _thread is not None and _thread.is_alive():
+        _thread.join(timeout=timeout)
+    _thread = None

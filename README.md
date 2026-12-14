@@ -185,7 +185,8 @@ docker compose up -d --force-recreate
 | 포트      | 웹만 8083을 연다. AI 서버는 compose 안에서만 보인다(`AI_SERVER_URL=http://ultra-ai:8000`)                                                |
 | 같이 두기 | `sensor-web`(8060, `./sensor_web_db`)과 이름·폴더·포트가 겹치지 않는다                                                                   |
 | MQTT      | 화면에서 연결할 때 브로커 주소를 넣는다. 같은 서버의 브로커면 `host.docker.internal`                                                     |
-| 메모리    | AI 서버는 워커 8개(추론 4 + 학습 4)가 각자 torch를 올린다. 모자라면 `fast_server.py`의 `INFER_WORKERS`, `TRAIN_WORKERS`를 줄인다         |
+| 메모리    | AI 서버는 워커 3개(추론 2 + 학습 1)가 각자 torch를 올린다(컨테이너 `mem_limit 4g`). compose 환경변수 `FAST_INFER_WORKERS`·`FAST_TRAIN_WORKERS`로 바꾼다 |
+| 상태 확인 | 웹 `/api/health`, AI `/health`로 Docker healthcheck. 웹은 AI가 healthy가 된 뒤 뜬다(`depends_on: service_healthy`)                       |
 
 ## 4. 문서 (`docs/`)
 

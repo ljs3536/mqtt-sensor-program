@@ -19,7 +19,14 @@
   const STATUS_TEXT = { ready: "사용 가능", training: "학습 중", failed: "실패", canceled: "취소됨" };
   // 학습 중인 모델을 보고 있으면 3초마다 상세를 다시 읽는다(2026-12-04 학습 백그라운드화). 끝나면 목록도 새로 읽는다.
   let trainingTimer = null;
-  const fmtSec = (sec) => (sec == null ? "-" : sec < 90 ? `${Math.round(sec)}초` : `${Math.floor(sec / 60)}분 ${Math.round(sec % 60)}초`);
+  let tabActive = false;
+  const fmtSec = (sec) => {
+    if (sec == null) return "-";
+    const total = Math.max(0, Math.round(sec));
+    if (total < 90) return `${total}초`;
+    const m = Math.floor(total / 60), s = total % 60;
+    return `${m}분${s ? ` ${s}초` : ""}`;
+  };
   const statusOf = (m) => (m.status === "ready" && !m.file_ok ? "파일 없음" : STATUS_TEXT[m.status] || m.status);
   const state = { devices: [], models: [], modelId: null, detail: null };
   const deviceName = (mac) => {
@@ -86,6 +93,7 @@
     clearTimeout(trainingTimer);
     if (!state.modelId) {
       state.detail = null;
+      $("mmEmpty").textContent = "모델 목록에서 모델을 고르세요.";
       $("mmEmpty").hidden = false;
       $("mmDetail").hidden = true;
       return;
@@ -115,7 +123,7 @@
     $("mmName").textContent = m.name;
     $("mmTags").innerHTML = m.is_default ? '<span class="default-tag">기본(공용)</span>' : "";
     $("mmRenameRow").hidden = !!m.is_default;
-    $("mmRenameInput").value = m.name;
+    if (document.activeElement !== $("mmRenameInput")) $("mmRenameInput").value = m.name;
     const p = m.params || {};
     const infer = m.infer || {};
     const job = m.status === "training" ? m.job : null;
@@ -142,12 +150,18 @@
       $("mmTrainStop").onclick = async () => {
         if (!confirm(`'${m.name}' 학습을 중지할까요?\n지금까지 학습한 내용은 버려지고 모델은 '취소됨'으로 남습니다.`)) return;
         $("mmTrainStop").disabled = true;
-        const { response, data } = await postJson(`/api/model/train/${m.id}/cancel`, {});
-        if (!response.ok) result(data.detail || "학습 중지 실패", "bad");
+        try {
+          const { response, data } = await postJson(`/api/model/train/${m.id}/cancel`, {});
+          if (!response.ok) result(data.detail || "학습 중지 실패", "bad");
+        } catch (error) {
+          result(`학습 중지 요청 실패: ${error.message || "서버 응답 없음"}`, "bad");
+        }
         await loadDetail();
       };
     }
-    if (m.status === "training") trainingTimer = setTimeout(() => { if (state.modelId === m.id) loadDetail(); }, 3000);
+    if (m.status === "training" && tabActive && !document.hidden) {
+      trainingTimer = setTimeout(() => { if (tabActive && !document.hidden && state.modelId === m.id) loadDetail(); }, 3000);
+    }
     renderLive(m);
     $("mmThreshold").value = m.threshold == null ? "" : Number(m.threshold).toFixed(4);
     $("mmThreshold").disabled = m.status !== "ready";
@@ -187,10 +201,14 @@
   }
   async function applyLive(mac, modelId, label) {
     if (!confirm(`${deviceName(mac)} 센서의 실시간 자동 추론 모델을 '${label}'(으)로 바꿀까요?\n다음 수신 데이터부터 적용되고, 센서 현황 판정도 이 모델 기준이 됩니다.`)) return;
-    const { response, data } = await postJson("/api/model/active", { mac, model_id: modelId });
-    if (!response.ok) return result(data.detail || "적용 실패", "bad");
-    await loadModels();
-    result(`${deviceName(mac)}: 실시간 자동 추론 모델 '${data.model_name}'`, "ok");
+    try {
+      const { response, data } = await postJson("/api/model/active", { mac, model_id: modelId });
+      if (!response.ok) return result(data.detail || "적용 실패", "bad");
+      await loadModels();
+      result(`${deviceName(mac)}: 실시간 자동 추론 모델 '${data.model_name}'`, "ok");
+    } catch (error) {
+      result(`적용 요청 실패: ${error.message || "서버 응답 없음"}`, "bad");
+    }
   }
 
   /** 점수 이름. AI 서버는 학습에 안 쓴 검증 데이터의 점수를 준다(params.val_count가 있음).
@@ -247,10 +265,17 @@
   async function saveThreshold() {
     const m = state.detail;
     if (!m) return;
-    const { response, data } = await postJson(`/api/model/models/${m.id}/threshold`, { threshold: $("mmThreshold").value });
-    if (!response.ok) return result(data.detail || "임계치 저장 실패", "bad");
-    await loadModels();
-    result(`임계치 ${fmt(data.threshold)} 저장 · 다음 추론부터 적용`, "ok");
+    $("mmSaveThreshold").disabled = true;
+    try {
+      const { response, data } = await postJson(`/api/model/models/${m.id}/threshold`, { threshold: $("mmThreshold").value });
+      if (!response.ok) return result(data.detail || "임계치 저장 실패", "bad");
+      await loadModels();
+      result(`임계치 ${fmt(data.threshold)} 저장 · 다음 추론부터 적용`, "ok");
+    } catch (error) {
+      result(`임계치 저장 요청 실패: ${error.message || "서버 응답 없음"}`, "bad");
+    } finally {
+      $("mmSaveThreshold").disabled = !(state.detail && state.detail.status === "ready");
+    }
   }
   $("mmSaveThreshold").onclick = saveThreshold;
   $("mmThreshold").addEventListener("keydown", (event) => { if (event.key === "Enter") saveThreshold(); });
@@ -258,10 +283,17 @@
   async function rename() {
     const m = state.detail;
     if (!m) return;
-    const { response, data } = await postJson(`/api/model/models/${m.id}/rename`, { name: $("mmRenameInput").value });
-    if (!response.ok) return result(data.detail || "이름 변경 실패", "bad");
-    await loadModels();
-    result(`이름을 '${data.name}'(으)로 바꿨습니다.`, "ok");
+    $("mmRenameButton").disabled = true;
+    try {
+      const { response, data } = await postJson(`/api/model/models/${m.id}/rename`, { name: $("mmRenameInput").value });
+      if (!response.ok) return result(data.detail || "이름 변경 실패", "bad");
+      await loadModels();
+      result(`이름을 '${data.name}'(으)로 바꿨습니다.`, "ok");
+    } catch (error) {
+      result(`이름 변경 요청 실패: ${error.message || "서버 응답 없음"}`, "bad");
+    } finally {
+      $("mmRenameButton").disabled = false;
+    }
   }
   $("mmRenameButton").onclick = rename;
   $("mmRenameInput").addEventListener("keydown", (event) => { if (event.key === "Enter") rename(); });
@@ -286,18 +318,41 @@
     const users = m.applied_to || [];
     const hint = users.length ? `\n실시간 적용 중인 센서(${users.length}대)는 기본 모델로 되돌아갑니다.` : "";
     if (!confirm(`모델 '${m.name}'을(를) 지웁니다. 모델 파일과 추론 기록(${(m.infer || {}).total || 0}건)도 함께 지워집니다.${hint}\n계속할까요?`)) return;
-    const response = await fetch(`/api/model/models/${m.id}`, { method: "DELETE" });
-    const data = await readJson(response);
-    if (!response.ok) return result(data.detail || "삭제 실패", "bad");
-    state.modelId = null;
-    await loadModels();
-    result(`모델 '${data.name}'을(를) 지웠습니다.`, "ok");
+    $("mmDelete").disabled = true;
+    try {
+      const response = await fetch(`/api/model/models/${m.id}`, { method: "DELETE" });
+      const data = await readJson(response);
+      if (!response.ok) return result(data.detail || "삭제 실패", "bad");
+      state.modelId = null;
+      await loadModels();
+      result(`모델 '${data.name}'을(를) 지웠습니다.`, "ok");
+    } catch (error) {
+      result(`삭제 요청 실패: ${error.message || "서버 응답 없음"}`, "bad");
+    } finally {
+      $("mmDelete").disabled = !!(state.detail && state.detail.is_default);
+    }
   };
 
   $("mmSensor").addEventListener("change", loadModels);
 
+  function stop() {
+    tabActive = false;
+    clearTimeout(trainingTimer);
+    trainingTimer = null;
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      clearTimeout(trainingTimer);
+      trainingTimer = null;
+    } else if (tabActive && state.detail && state.detail.status === "training") {
+      loadDetail();
+    }
+  });
+
   /** 탭을 열 때마다 새로 읽는다(다른 화면에서 만든 모델·테스트 결과 반영). */
   async function load() {
+    tabActive = true;
     try {
       const focus = Number(sessionStorage.getItem("model-manage-focus") || 0);
       sessionStorage.removeItem("model-manage-focus");
@@ -306,5 +361,5 @@
     await loadDevices();
     await loadModels();
   }
-  window.ModelManage = { load };
+  window.ModelManage = { load, stop };
 })();

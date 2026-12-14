@@ -359,7 +359,7 @@ p.window-factor { margin: 0; }
 .cmd-target { margin-top: 8px; }
 .cmd-actions {
   display: grid;
-  grid-template-columns: 1fr 1fr 1fr 1.25fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
   margin-top: 10px;
 }

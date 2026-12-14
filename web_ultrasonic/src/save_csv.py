@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import csv
 import queue
+import sys
 import threading
+import time
 from datetime import datetime
 
 from web_ultrasonic.src import core as mon
@@ -22,15 +24,16 @@ class CsvWriter:
     수신 스레드가 디스크를 기다리지 않도록, 쓰기는 큐를 받는 별도 스레드 하나가 한다.
     """
 
-    def __init__(self):
+    def __init__(self, maxsize=2000):
         """저장 큐와 백그라운드 기록 스레드를 만든다."""
-        self.queue = queue.Queue()
+        self.queue = queue.Queue(maxsize=maxsize)
         self.session_dir = None
         self.saved = 0
         self.errors = 0
         self.enabled = True
+        self._last_err_log = 0.0
         self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread = threading.Thread(target=self._loop, name="csv-writer", daemon=True)
         self._thread.start()
 
     def start_session(self):
@@ -41,18 +44,42 @@ class CsvWriter:
         self.session_dir = path
         self.saved = 0
         self.errors = 0
-        self.queue.put({"_reset": True})
+        try:
+            self.queue.put_nowait({"_reset": True})
+        except queue.Full:
+            pass
         return path
 
     def close_session(self):
         """열린 CSV를 닫고 저장 폴더를 비운다."""
         self.session_dir = None
-        self.queue.put({"_close": True})
+        try:
+            self.queue.put_nowait({"_close": True})
+        except queue.Full:
+            pass
+
+    def shutdown(self, timeout=3.0):
+        """서버 종료 시 남은 CSV 큐를 기록하고 안전하게 닫는다."""
+        self.close_session()
+        self._stop.set()
+        self._thread.join(timeout=timeout)
 
     def submit(self, item):
-        """저장이 켜져 있고 연결 중이면 패킷을 CSV 기록 큐에 넣는다."""
-        if self.enabled and self.session_dir is not None:
-            self.queue.put(item)
+        """저장이 켜져 있고 연결 중이면 패킷을 CSV 기록 큐에 넣는다(세션 폴더 스냅샷 포함)."""
+        session = self.session_dir
+        if self.enabled and session is not None:
+            payload = dict(item, _session_dir=session)
+            try:
+                self.queue.put_nowait(payload)
+            except queue.Full:
+                self.errors += 1
+                self._log_error("CSV 기록 큐가 가득 차 패킷을 건너뛰었습니다")
+
+    def _log_error(self, message):
+        now = time.monotonic()
+        if now - self._last_err_log >= 30.0:
+            self._last_err_log = now
+            print(f"[CsvWriter] {message}", file=sys.stderr, flush=True)
 
     def _loop(self):
         """큐의 패킷을 HEX CSV와 decoded CSV로 나눠 쓴다."""
@@ -93,7 +120,7 @@ class CsvWriter:
         decoded_header = common + [
             "minKhz", "intervalHz", "freq_start_kHz", "freq_end_kHz", "decoded_sample_count", "decoded_samples",
         ]
-        while not self._stop.is_set():
+        while not self._stop.is_set() or not self.queue.empty():
             try:
                 item = self.queue.get(timeout=0.2)
             except queue.Empty:
@@ -102,7 +129,7 @@ class CsvWriter:
                 if item.get("_reset") or item.get("_close"):
                     close_all()
                     continue
-                session = self.session_dir
+                session = item.get("_session_dir") or self.session_dir
                 if session is None:
                     continue
                 session.mkdir(parents=True, exist_ok=True)
@@ -128,8 +155,10 @@ class CsvWriter:
                 ])
                 row_file.flush()
                 self.saved += 1
-            except Exception:
+            except Exception as exc:
                 self.errors += 1
+                close_all()
+                self._log_error(f"CSV 쓰기 실패: {exc}")
             finally:
                 self.queue.task_done()
         close_all()

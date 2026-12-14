@@ -123,18 +123,22 @@ class SiteMixin:
         suffix, width, height = self._check_plan_image(filename, data, width, height)
         name = self._plan_name(name)
         now = _iso()
-        with self.lock:
-            order = self._conn.execute("SELECT COALESCE(MAX(sort_order), 0) + 1 FROM floor_plan").fetchone()[0]
-            cursor = self._conn.execute(
+        with self.transaction() as conn:
+            order = conn.execute("SELECT COALESCE(MAX(sort_order), 0) + 1 FROM floor_plan").fetchone()[0]
+            cursor = conn.execute(
                 "INSERT INTO floor_plan(name, file, width, height, sort_order, created_at, updated_at)"
                 " VALUES (?, '', ?, ?, ?, ?, ?)",
                 (name, width, height, order, now, now),
             )
             plan_id = int(cursor.lastrowid)
             file_name = f"floor_plan_{plan_id}{suffix}"
-            (self.site_dir / file_name).write_bytes(data)
-            self._conn.execute("UPDATE floor_plan SET file=? WHERE id=?", (file_name, plan_id))
-            self._conn.commit()
+            target = self.site_dir / file_name
+            try:
+                target.write_bytes(data)
+                conn.execute("UPDATE floor_plan SET file=? WHERE id=?", (file_name, plan_id))
+            except BaseException:
+                target.unlink(missing_ok=True)
+                raise
         return self.floor_plan(plan_id)
 
     def replace_floor_plan_image(self, plan_id, filename, data, width, height):
@@ -173,16 +177,17 @@ class SiteMixin:
         ids = [p["id"] for p in self.floor_plans()]
         if int(plan_id) not in ids:
             raise KeyError(plan_id)
+        if int(step) == 0:
+            return self.floor_plans()
         index = ids.index(int(plan_id))
         other = index + (1 if int(step) > 0 else -1)
         if 0 <= other < len(ids):
             ids[index], ids[other] = ids[other], ids[index]
-        with self.lock:
+        with self.transaction() as conn:
             # 순서를 1, 2, 3…으로 다시 매긴다(옛 평면도의 sort_order가 모두 0이어도 맞게 된다).
-            self._conn.executemany(
+            conn.executemany(
                 "UPDATE floor_plan SET sort_order=? WHERE id=?", [(n, pid) for n, pid in enumerate(ids, 1)]
             )
-            self._conn.commit()
         return self.floor_plans()
 
     def delete_floor_plan(self, plan_id):
@@ -190,10 +195,9 @@ class SiteMixin:
         current = self.floor_plan(plan_id)
         if current is None:
             return False
-        with self.lock:
-            self._conn.execute("DELETE FROM sensor_placement WHERE plan_id=?", (current["id"],))
-            self._conn.execute("DELETE FROM floor_plan WHERE id=?", (current["id"],))
-            self._conn.commit()
+        with self.transaction() as conn:
+            conn.execute("DELETE FROM sensor_placement WHERE plan_id=?", (current["id"],))
+            conn.execute("DELETE FROM floor_plan WHERE id=?", (current["id"],))
         if current["file"]:
             (self.site_dir / current["file"]).unlink(missing_ok=True)
         return True
@@ -303,32 +307,30 @@ class SiteMixin:
         - 목록에 없는 MAC은 모든 평면도에서 빠진다('배치 안 됨'으로 돌아감).
         - 없는 평면도 id가 오면 ValueError(편집 중 다른 창에서 그 평면도를 지운 경우).
         """
-        with self.lock:
-            plan_ids = {row[0] for row in self._conn.execute("SELECT id FROM floor_plan")}
-        clean = {}
-        for item in items or []:
-            item = item or {}
-            mac = str(item.get("mac") or "").strip()
-            try:
-                plan_id = int(item.get("plan_id"))
-                x = float(item.get("x"))
-                y = float(item.get("y"))
-            except (TypeError, ValueError):
-                raise ValueError(f"{mac or 'MAC'} 위치가 숫자가 아닙니다") from None
-            if not mac or not (math.isfinite(x) and math.isfinite(y)):
-                raise ValueError("MAC과 위치가 필요합니다")
-            if plan_id not in plan_ids:
-                raise ValueError(f"평면도 {plan_id}번이 없습니다. 새로고침 후 다시 배치해 주세요")
-            clean.pop(mac, None)  # 뒤에 온 값이 '마지막으로 놓은 곳'이 되게 순서도 뒤로.
-            clean[mac] = (plan_id, min(1.0, max(0.0, x)), min(1.0, max(0.0, y)))
         now = _iso()
-        with self.lock:
-            self._conn.execute("DELETE FROM sensor_placement")
-            self._conn.executemany(
+        with self.transaction() as conn:
+            plan_ids = {row[0] for row in conn.execute("SELECT id FROM floor_plan")}
+            clean = {}
+            for item in items or []:
+                item = item or {}
+                mac = str(item.get("mac") or "").strip()
+                try:
+                    plan_id = int(item.get("plan_id"))
+                    x = float(item.get("x"))
+                    y = float(item.get("y"))
+                except (TypeError, ValueError):
+                    raise ValueError(f"{mac or 'MAC'} 위치가 숫자가 아닙니다") from None
+                if not mac or not (math.isfinite(x) and math.isfinite(y)):
+                    raise ValueError("MAC과 위치가 필요합니다")
+                if plan_id not in plan_ids:
+                    raise ValueError(f"평면도 {plan_id}번이 없습니다. 새로고침 후 다시 배치해 주세요")
+                clean.pop(mac, None)  # 뒤에 온 값이 '마지막으로 놓은 곳'이 되게 순서도 뒤로.
+                clean[mac] = (plan_id, min(1.0, max(0.0, x)), min(1.0, max(0.0, y)))
+            conn.execute("DELETE FROM sensor_placement")
+            conn.executemany(
                 "INSERT INTO sensor_placement(plan_id, mac, x, y, updated_at) VALUES (?, ?, ?, ?, ?)",
                 [(plan_id, mac, x, y, now) for mac, (plan_id, x, y) in clean.items()],
             )
-            self._conn.commit()
         return self.placements()
 
     # ---------- 상태 기록(site_watch) ----------
@@ -341,43 +343,40 @@ class SiteMixin:
         - keep_days보다 오래된 기록은 지운다(표가 끝없이 커지지 않게).
         """
         events = []
-        with self.lock:
-            current = {row["mac"]: dict(row) for row in self._conn.execute("SELECT * FROM site_state")}
+        with self.transaction() as conn:
+            current = {row["mac"]: dict(row) for row in conn.execute("SELECT * FROM site_state")}
             for item in sensors:
                 mac, state = item["mac"], item["state"]
                 link, alarm = item.get("link", ""), item.get("alarm", "")
                 before = current.get(mac)
                 if before is None:
-                    self._conn.execute(
+                    conn.execute(
                         "INSERT INTO site_state(mac, state, link, alarm, since, checked_at) VALUES (?,?,?,?,?,?)",
                         (mac, state, link, alarm, now, now),
                     )
                     continue
-                # 이름만 바뀐 경우(정상 ↔ 양호: 같은 '제때 수신·이상 없음'에서 추론 결과가 생기거나 없어짐)는
-                # 알림으로 남기지 않고 상태 칸만 고친다(2026-11-23 네 구간 도입 직후 모든 MEMS가 한꺼번에 바뀌는 것 방지).
                 if {before["state"], state} == {"ok", "good"}:
-                    self._conn.execute(
+                    conn.execute(
                         "UPDATE site_state SET state=?, link=?, alarm=?, checked_at=? WHERE mac=?",
                         (state, link, alarm, now, mac),
                     )
                     continue
                 if before["state"] == state:
-                    self._conn.execute(
+                    conn.execute(
                         "UPDATE site_state SET link=?, alarm=?, checked_at=? WHERE mac=?", (link, alarm, now, mac)
                     )
                     continue
-                self._conn.execute(
+                conn.execute(
                     "UPDATE site_state SET state=?, link=?, alarm=?, since=?, checked_at=? WHERE mac=?",
                     (state, link, alarm, now, now, mac),
                 )
-                cursor = self._conn.execute(
+                cursor = conn.execute(
                     "INSERT INTO site_state_history(mac, prev_state, state, link, alarm, changed_at) VALUES (?,?,?,?,?,?)",
                     (mac, before["state"], state, link, alarm, now),
                 )
                 events.append({"id": cursor.lastrowid, "mac": mac, "prev_state": before["state"], "state": state, "changed_at": now})
             cutoff = (datetime.fromisoformat(now) - timedelta(days=keep_days)).isoformat(timespec="milliseconds")
-            self._conn.execute("DELETE FROM site_state_history WHERE changed_at < ?", (cutoff,))
-            self._conn.commit()
+            conn.execute("DELETE FROM site_state_history WHERE changed_at < ?", (cutoff,))
         return events
 
     def state_since(self):

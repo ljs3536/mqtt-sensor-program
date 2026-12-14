@@ -72,11 +72,14 @@ def overall_state(link, alarm):
 
 
 def _time(text):
-    """저장된 ISO 시각 문자열 → datetime. 해석할 수 없으면 None."""
+    """저장된 ISO 시각 문자열 → 로컬 naive datetime. 해석할 수 없으면 None."""
     if not text:
         return None
     try:
-        return datetime.fromisoformat(str(text).replace("Z", "+00:00")).replace(tzinfo=None)
+        dt = datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+        if dt.tzinfo is not None:
+            dt = dt.astimezone().replace(tzinfo=None)
+        return dt
     except ValueError:
         return None
 

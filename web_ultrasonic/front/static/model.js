@@ -16,7 +16,9 @@ const TRAIN_MAX = 500;   // 서버 MAX_TRAIN_PACKETS와 같다
 const COLORS = ["#2563eb", "#16a34a", "#9333ea", "#0891b2", "#ca8a04", "#db2777", "#4b5563", "#65a30d"];
 const MAIN_COLOR = "#c05b13"; // 체크하지 않은 '지금 데이터' 선 색(아래 redraw 설명)
 const lineColor = new Map();  // packet id → 지금 데이터 확인 그래프에 그린 선 색(체크 칸에도 칠함)
-const app = { tab: "data", devices: [], cache: new Map(), fresh: new Set(), stop: false, models: [], modelId: null, detail: null, testModels: [] };
+const app = { tab: "data", devices: [], cache: new Map(), fresh: new Set(), stop: false, models: [], modelId: null, detail: null, testModels: [], autoInferEnabled: true };
+let redrawSeq = 0;
+let drawTestSeq = 0;
 
 /* ---------------- 공통 ---------------- */
 async function getJson(url) {
@@ -340,9 +342,10 @@ function PacketList(p, opts) {
   el("Sensor").addEventListener("change", () => {
     list.checked.clear();
     list.activeId = null;
+    list.page = 1;
     changed();
-    if (opts.onSensor) opts.onSensor();
-    list.search(1);
+    const handled = opts.onSensor ? opts.onSensor() : false;
+    if (!handled) list.search(1);
   });
   list.resetDates();
   return list;
@@ -370,7 +373,8 @@ async function showSensorNote() {
   if (!mac) { $("dSensorNote").textContent = ""; return; }
   const models = await getJson(`/api/model/models?mac=${encodeURIComponent(mac)}`).catch(() => []);
   const active = models.find((m) => m.is_active);
-  $("dSensorNote").textContent = active ? `실시간 자동 추론 모델: ${active.name}` : "실시간 자동 추론 꺼짐(설정 > 장치)";
+  const globalOff = app.autoInferEnabled === false ? " (전역 자동 추론 꺼짐 · 설정에서 켜기)" : "";
+  $("dSensorNote").textContent = active ? `실시간 자동 추론 모델: ${active.name}${globalOff}` : `실시간 자동 추론 꺼짐(설정 > 장치)${globalOff}`;
 }
 
 function currentMagUnit() { return $("magUnit").value; }
@@ -425,6 +429,7 @@ function assignColors(checkedIds, activeId) {
 
 /** 지금 데이터(굵은 선) + 겹쳐 그리기를 켰으면 체크한 데이터(체크한 순서로 최대 8건). */
 async function redraw() {
+  const seq = ++redrawSeq;
   const active = dList.activeId;
   const checkedIds = $("overlayChecked").checked ? [...dList.checked.keys()].slice(0, OVERLAY_MAX) : [];
   // 색은 지금 데이터를 빼고 매긴다(MAIN_COLOR 자리를 체크 데이터 색이 차지하지 않게). 지금 데이터도 체크했으면 자기 색.
@@ -444,9 +449,10 @@ async function redraw() {
   try {
     list = await Promise.all(ids.map(packetData));
   } catch (error) {
-    $("packetInfo").textContent = error.message;
+    if (seq === redrawSeq) $("packetInfo").textContent = error.message;
     return;
   }
+  if (seq !== redrawSeq) return;
   const unit = currentMagUnit();
   const meta = applyMagUnitMeta(unit);
   // 위·아래 그래프 모두 같은 데이터는 같은 색(체크 칸 색과 같음). 지금 데이터는 굵게, 맨 위에 그린다(order 0).
@@ -517,9 +523,10 @@ function trainEstimate() {
 }
 function fmtSec(sec) {
   if (sec == null) return "-";
-  if (sec < 90) return `${Math.round(sec)}초`;
-  const m = Math.floor(sec / 60), s = Math.round(sec % 60);
-  return sec < 3600 ? `${m}분${s ? ` ${s}초` : ""}` : `${Math.floor(m / 60)}시간 ${m % 60}분`;
+  const total = Math.max(0, Math.round(sec));
+  if (total < 90) return `${total}초`;
+  const m = Math.floor(total / 60), s = total % 60;
+  return total < 3600 ? `${m}분${s ? ` ${s}초` : ""}` : `${Math.floor(m / 60)}시간 ${m % 60}분`;
 }
 /** 예상 시간 줄을 다시 쓰고, 제한 시간을 넘으면 생성 버튼을 끈다. 돌려주는 값: 생성 가능 여부. */
 function showTrainEstimate() {
@@ -538,9 +545,10 @@ function showTrainEstimate() {
   return true;
 }
 function refreshTrainButton() {
+  const few = !dList.sensor() || dList.checked.size < 5;
   const over = dList.checked.size > TRAIN_MAX;
   const fits = showTrainEstimate();
-  $("trainButton").disabled = over || !fits;
+  $("trainButton").disabled = few || over || !fits;
 }
 ["support", "query", "filter", "epochs"].forEach((id) => $(id).addEventListener("input", () => { if (!trainWatch) refreshTrainButton(); }));
 
@@ -658,10 +666,15 @@ $("trainStop").onclick = async () => {
   if (!trainWatch) return;
   if (!confirm(`'${trainWatch.name}' 학습을 중지할까요?\n지금까지 학습한 내용은 버려지고 모델은 '취소됨'으로 남습니다.`)) return;
   $("trainStop").disabled = true;
-  const { response, data } = await postJson(`/api/model/train/${trainWatch.id}/cancel`, {});
-  if (!response.ok) {
+  try {
+    const { response, data } = await postJson(`/api/model/train/${trainWatch.id}/cancel`, {});
+    if (!response.ok) {
+      $("trainStop").disabled = false;
+      setLine($("trainResult"), data.detail || "학습 중지 실패", "bad");
+    }
+  } catch (error) {
     $("trainStop").disabled = false;
-    setLine($("trainResult"), data.detail || "학습 중지 실패", "bad");
+    setLine($("trainResult"), `학습 중지 요청 실패: ${error.message || "서버 응답 없음"}`, "bad");
   }
   // 결과(canceled)는 상태 확인(watchTrain)이 받아 보여 준다.
 };
@@ -708,7 +721,7 @@ const tList = PacketList("t", {
   onActivate: () => { drawTest(); syncTestButton(); },
   // '데이터 추론 (N건)'의 N = 체크 수(없으면 누른 1건). 부품이 체크 수를 먼저 쓰고 여기서 덮어쓴다.
   onChange: () => syncTestButton(),
-  onSensor: () => { loadTestModels(); loadHistory(1); },
+  onSensor: () => { loadTestModels(); return true; },
 });
 
 async function loadTestModels(pick) {
@@ -735,6 +748,7 @@ $("testModel").addEventListener("change", () => {
 });
 /** 추론 테스트 그래프 2장(위 FFT 크기 M = 모델 입력, 아래 추정 dB SPL). */
 async function drawTest() {
+  const seq = ++drawTestSeq;
   const id = tList.activeId;
   const charts = [testMagChart, testDbChart];
   if (!id) {
@@ -746,9 +760,10 @@ async function drawTest() {
   try {
     data = await packetData(id);
   } catch (error) {
-    $("testInfo").textContent = error.message;
+    if (seq === drawTestSeq) $("testInfo").textContent = error.message;
     return;
   }
+  if (seq !== drawTestSeq) return;
   testMagChart.data.datasets = [{ label: "FFT 크기 M", borderColor: "#c05b13", data: curve(data, data.magnitude) }];
   testDbChart.data.datasets = [{ label: data.db_label || "추정 dB SPL", borderColor: "#1f77b4", data: curve(data, data.db_spl) }];
   charts.forEach((c) => {
@@ -932,11 +947,15 @@ $("histAll").addEventListener("change", () => {
 
 async function deleteHistory(body, text) {
   if (!confirm(`${text}\n실시간 자동 추론 결과는 지우지 않습니다. 계속할까요?`)) return;
-  const { response, data } = await postJson("/api/model/history/delete", body);
-  if (!response.ok) return setLine($("testStatus"), data.detail || "이력 삭제 실패", "bad");
-  setLine($("testStatus"), `테스트 이력 ${data.deleted}건을 지웠습니다.`, "ok");
-  // 지운 기록이 목록의 '테스트' 칸(마지막 테스트 결과)에 쓰였을 수 있어 둘 다 다시 읽는다.
-  await Promise.all([loadHistory(hist.page), tList.search(tList.page)]);
+  try {
+    const { response, data } = await postJson("/api/model/history/delete", body);
+    if (!response.ok) return setLine($("testStatus"), data.detail || "이력 삭제 실패", "bad");
+    setLine($("testStatus"), `테스트 이력 ${data.deleted}건을 지웠습니다.`, "ok");
+    // 지운 기록이 목록의 '테스트' 칸(마지막 테스트 결과)에 쓰였을 수 있어 둘 다 다시 읽는다.
+    await Promise.all([loadHistory(hist.page), tList.search(tList.page)]);
+  } catch (error) {
+    setLine($("testStatus"), `이력 삭제 요청 실패: ${error.message || "서버 응답 없음"}`, "bad");
+  }
 }
 $("histDeleteChecked").onclick = () => {
   if (!hist.checked.size) return;
@@ -1035,6 +1054,8 @@ async function loadStatus() {
     if (d.filters != null) $("filter").value = d.filters;
     if (d.epochs != null) $("epochs").value = d.epochs;
     app.trainCfg = data.train || null;
+    app.autoInferEnabled = !(data.auto_infer && data.auto_infer.enabled === false);
+    showSensorNote();
     if (data.train && data.train.job) resumeTrainJob(data.train.job);
   } catch (_error) {
     chip.dataset.ok = "0";

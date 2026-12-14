@@ -406,3 +406,25 @@ html[data-theme="dark"] .retain-badge span { color: #9aa8b5; }
 html[data-theme="dark"] .retain-badge b[data-state="present"] { background: #12351f; color: #7dffa2; }
 html[data-theme="dark"] .retain-badge b[data-state="deleted"], html[data-theme="dark"] .retain-badge b[data-state="none"] { background: #262626; color: #aab4bd; }
 html[data-theme="dark"] .retain-badge b[data-state="wait"] { background: #3a2a10; color: #f5c46b; }
+
+/* 체크박스 indeterminate(일부 선택) 표시 및 Gray 테마 어두운 그래프 카드 대비 보정 */
+html[data-theme="white"] input[type="checkbox"]:indeterminate {
+  border-color: #1f6aa5 !important;
+  background: #1f6aa5 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.2 8h9.6' fill='none' stroke='white' stroke-width='2.8' stroke-linecap='round'/%3E%3C/svg%3E") center / 14px 14px no-repeat !important;
+}
+html[data-theme="gray"] input[type="checkbox"]:indeterminate {
+  border-color: #9a3e08 !important;
+  background: #c45c12 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.2 8h9.6' fill='none' stroke='white' stroke-width='2.8' stroke-linecap='round'/%3E%3C/svg%3E") center / 14px 14px no-repeat !important;
+}
+html[data-theme="dark"] input[type="checkbox"]:indeterminate {
+  border-color: #c45c12 !important;
+  background: #c45c12 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.2 8h9.6' fill='none' stroke='white' stroke-width='2.8' stroke-linecap='round'/%3E%3C/svg%3E") center / 14px 14px no-repeat !important;
+}
+html[data-theme="gray"] .chart-card label,
+html[data-theme="gray"] .chart-card .hint,
+html[data-theme="gray"] .chart-card .chart-note { color: #d7e4c8; }
+html[data-theme="gray"] .chart-card .db-settings { border-color: #3a4652; color: #d7e4c8; }
+html[data-theme="gray"] .chart-card .db-settings summary { color: #f0a05a; }
+html[data-theme="gray"] .chart-card .corr-table th { background: #1b2128; color: #f0a05a; border-color: #2e3742; }
+html[data-theme="gray"] .chart-card .corr-table td { background: #161b22; color: #e2e8f0; border-color: #2e3742; }
+html[data-theme="gray"] .chart-card .corr-table td.empty { color: #94a3b8; }

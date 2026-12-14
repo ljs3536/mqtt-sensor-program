@@ -23,10 +23,14 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import queue
 import shutil
+import sqlite3
+import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -128,8 +132,12 @@ def _post_ai(path, body, timeout, ai_url=None):
         raise RuntimeError(f"AI 서버({base})에 연결하지 못했습니다: {exc.reason}") from None
     except TimeoutError:
         raise RuntimeError(f"AI 서버 응답 시간 초과({timeout}초)") from None
-    if not result.get("ok"):
-        raise RuntimeError(f"AI 서버 오류: {result.get('error') or result}")
+    except (http.client.HTTPException, OSError) as exc:
+        raise RuntimeError(f"AI 서버({base}) 통신 오류: {exc}") from None
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise RuntimeError(f"AI 서버 응답을 해석하지 못했습니다: {exc}") from None
+    if not isinstance(result, dict) or not result.get("ok"):
+        raise RuntimeError(f"AI 서버 오류: {result.get('error') if isinstance(result, dict) else result}")
     return result
 
 
@@ -207,17 +215,31 @@ class ModelService:
                 pass
 
     def _seed_default_files(self):
-        """이미지 내 기본 모델 폴더(default_model/)가 있고 model_dir에 아직 없으면 복사한다(덮어쓰지 않음)."""
+        """이미지 내 기본 모델 폴더(default_model/)가 있고 model_dir에 아직 없으면 원자적으로 복사한다(덮어쓰지 않음)."""
         if not DEFAULT_MODEL_SEED_DIR.exists():
             return
         for filename in (f"{DEFAULT_MODEL_KEY}.ckpt", f"{DEFAULT_MODEL_KEY}_prototype.npy"):
             src = DEFAULT_MODEL_SEED_DIR / filename
             dst = self.model_dir / filename
-            if src.exists() and not dst.exists():
+            if not src.exists():
+                continue
+            try:
+                if dst.exists() and dst.stat().st_size > 0:
+                    continue
+                fd, tmp_name = tempfile.mkstemp(prefix=f".{filename}.", suffix=".tmp", dir=str(self.model_dir))
+                os.close(fd)
                 try:
-                    shutil.copy2(src, dst)
-                except OSError:
-                    pass
+                    shutil.copy2(src, tmp_name)
+                    os.chmod(tmp_name, 0o644)
+                    os.replace(tmp_name, dst)
+                except Exception:
+                    try:
+                        os.unlink(tmp_name)
+                    except OSError:
+                        pass
+                    raise
+            except OSError as exc:
+                print(f"[model_service] 기본 모델 파일 복사 실패 ({filename}): {exc}", file=sys.stderr)
 
     def _ensure_default_model(self):
         """공용 기본 모델(file_key='default', 초기 임계치 0.01)이 ai_model에 없으면 만든다."""
@@ -390,9 +412,21 @@ class ModelService:
             self._worker = None
 
     def enqueue(self, packet_id, mac):
-        """수신 패킷을 자동 추론 큐에 넣는다(수신 스레드를 절대 막지 않음)."""
+        """수신 패킷을 자동 추론 큐에 넣는다(수신 스레드를 절대 막지 않음).
+
+        전역 자동 추론이 꺼져 있거나 미등록/추론 끄기(0) 센서면 큐를 채우지 않고 건너뛴다.
+        """
         if not packet_id or not mac:
             return False
+        try:
+            saved = self.store.get_setting(AUTO_INFER_SETTING_KEY)
+            if isinstance(saved, dict) and not bool(saved.get("enabled", True)):
+                return False
+            info = self.store.device_infer_info(mac)
+            if info is None or not str(info.get("display_name") or "").strip() or info.get("active_model_id") == 0:
+                return False
+        except Exception:
+            pass
         try:
             self._queue.put_nowait((int(packet_id), str(mac)))
             return True
@@ -746,7 +780,7 @@ class ModelService:
             self._train_job = {"model_id": None, "name": name, "mac": mac, "file_key": "", "estimate_s": estimate,
                                "started_at": _now(), "started": time.monotonic(), "cancel": threading.Event()}
         try:
-            with self.store.lock:
+            with self.store.transaction():
                 if self.store._conn.execute("SELECT 1 FROM ai_model WHERE name = ?", (name,)).fetchone():
                     raise ValueError(f"같은 이름의 모델이 있습니다: {name}")
                 cursor = self.store._conn.execute(
@@ -760,7 +794,6 @@ class ModelService:
                 self.store._conn.executemany(
                     "INSERT INTO ai_model_packet(model_id, packet_id) VALUES (?, ?)", [(model_id, i) for i in ids]
                 )
-                self.store._conn.commit()
         except Exception:
             with self._train_lock:
                 self._train_job = None
@@ -826,7 +859,7 @@ class ModelService:
             extra = {"threshold_basis": basis, "auto_threshold": threshold}
             if result.get("trainCount") is not None:
                 extra.update(train_count=int(result["trainCount"]), val_count=int(result.get("valCount") or 0))
-            with self.store.lock:
+            with self.store.transaction():
                 row = self.store._conn.execute("SELECT params FROM ai_model WHERE id = ?", (model_id,)).fetchone()
                 params = json.loads((row["params"] if row else "") or "{}")
                 params.update(extra)
@@ -837,8 +870,7 @@ class ModelService:
                     (float(result.get("min")), float(result.get("max")), float(result.get("mean")), threshold, _now(),
                      json.dumps(scores), round(seconds, 1), json.dumps(params), model_id),
                 )
-                done =self.store._conn.execute("SELECT status FROM ai_model WHERE id = ?", (model_id,)).fetchone()
-                self.store._conn.commit()
+                done = self.store._conn.execute("SELECT status FROM ai_model WHERE id = ?", (model_id,)).fetchone()
             if done is None or done["status"] != "ready":
                 # 결과가 오는 사이에 취소·삭제됐다. 방금 저장된 파일은 쓸 곳이 없으니 지운다.
                 self._remove_files(file_key)
@@ -947,8 +979,8 @@ class ModelService:
             threshold = float(value)
         except (TypeError, ValueError):
             raise ValueError("임계치는 숫자여야 합니다") from None
-        if not np.isfinite(threshold) or threshold < 0:
-            raise ValueError("임계치는 0 이상이어야 합니다")
+        if not np.isfinite(threshold) or threshold <= 0:
+            raise ValueError("임계치는 0보다 커야 합니다")
         self._model(model_id)
         with self.store.lock:
             self.store._conn.execute("UPDATE ai_model SET threshold = ? WHERE id = ?", (threshold, int(model_id)))
@@ -962,21 +994,18 @@ class ModelService:
             raise ValueError("기본 모델(default)은 삭제할 수 없습니다")
         job = self.train_job()
         if job and job["model_id"] == model["id"]:
-            # 학습 중인 모델: 먼저 취소한다(AI 서버 학습 종료). 학습 스레드는 결과를 버리고 파일을 지운다.
-            self.train_cancel(model["id"])
-        with self.store.lock:
+            # 학습 중인 모델: 먼저 취소한다(AI 서버 학습 종료). 그 사이 학습이 끝났다면 무시하고 삭제를 진행한다.
+            try:
+                self.train_cancel(model["id"])
+            except ValueError:
+                pass
+        with self.store.transaction():
             # 이 모델을 실시간 적용 중이던 센서는 기본 모델(NULL)로 되돌린다.
             self.store._conn.execute("UPDATE device SET active_model_id = NULL WHERE active_model_id = ?", (model["id"],))
             self.store._conn.execute("DELETE FROM ai_infer WHERE model_id = ?", (model["id"],))
             self.store._conn.execute("DELETE FROM ai_model_packet WHERE model_id = ?", (model["id"],))
             self.store._conn.execute("DELETE FROM ai_model WHERE id = ?", (model["id"],))
-            self.store._conn.commit()
-        if model.get("file_key"):
-            for path in self._files(model["file_key"]):
-                try:
-                    path.unlink()
-                except FileNotFoundError:
-                    pass
+        self._remove_files(model.get("file_key"))
         return {"deleted": model["id"], "name": model["name"]}
 
     def infer(self, model_id, packet_id, source="manual"):
@@ -1002,14 +1031,18 @@ class ModelService:
         result = _post_ai("/infer", {"location": model["file_key"], "sensorData": self._signal_text(row),
                                      "url": self.ai_model_dir}, INFER_TIMEOUT_S, ai_url=self.ai_url)
         score = float(result["score"])
+        if not np.isfinite(score):
+            raise RuntimeError("AI 서버가 유효하지 않은 추론 점수를 반환했습니다")
         threshold = model["threshold"]
         anomaly = 1 if threshold is not None and score >= float(threshold) else 0
-        with self.store.lock:
-            cursor = self.store._conn.execute(
-                "INSERT INTO ai_infer(packet_id, model_id, source, score, threshold, anomaly, created_at) VALUES (?,?,?,?,?,?,?)",
-                (row["id"], model["id"], source, score, threshold, anomaly, _now()),
-            )
-            self.store._conn.commit()
+        try:
+            with self.store.transaction():
+                cursor = self.store._conn.execute(
+                    "INSERT INTO ai_infer(packet_id, model_id, source, score, threshold, anomaly, created_at) VALUES (?,?,?,?,?,?,?)",
+                    (row["id"], model["id"], source, score, threshold, anomaly, _now()),
+                )
+        except sqlite3.IntegrityError:
+            raise ValueError("모델 또는 패킷이 삭제되어 추론 결과를 저장할 수 없습니다") from None
         return {"id": int(cursor.lastrowid), "packet_id": row["id"], "received_at": row["received_at"],
                 "model_id": model["id"], "model_name": model["name"], "source": source,
                 "score": score, "threshold": threshold, "anomaly": anomaly}

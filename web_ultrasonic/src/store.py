@@ -16,6 +16,7 @@ lock을 잡는 다른 공개 메서드를 부르면 멈춘다.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import sqlite3
 import threading
@@ -39,8 +40,36 @@ class Store(SiteMixin):
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA synchronous=NORMAL")
+        self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._migrate()
+
+    @contextmanager
+    def transaction(self):
+        """self.lock 안에서 다중 쿼리를 원자적으로 실행한다. 예외 시 rollback하여 반쪽 커밋을 막는다."""
+        with self.lock:
+            try:
+                yield self._conn
+                self._conn.commit()
+            except BaseException:
+                try:
+                    self._conn.rollback()
+                except Exception:
+                    pass
+                raise
+
+    def close(self):
+        """서버 종료 시 SQLite 연결을 안전하게 닫는다."""
+        with self.lock:
+            try:
+                self._conn.commit()
+            except Exception:
+                pass
+            try:
+                self._conn.close()
+            except Exception:
+                pass
 
     def _migrate(self):
         """테이블과 인덱스가 없으면 만든다. 이미 있으면 그대로 둔다. 표 설명은 docs/web_ultrasonic-DB명세서.md."""
@@ -205,8 +234,9 @@ class Store(SiteMixin):
         )
         self._upgrade_existing()
         # 아래 인덱스는 기존 DB에 열(ai_infer.source)을 더한 뒤에 만든다.
-        # 진단모델 수신 목록이 MAC·종류·시각으로 찾는 길.
+        # 진단모델 수신 목록·통계 증분 조회가 MAC·종류로 찾는 길.
         self._conn.execute("CREATE INDEX IF NOT EXISTS idx_packet_mac_type_time ON packet(mac, sensor_type, received_at)")
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_packet_mac_type_id ON packet(mac, sensor_type, id)")
         self._conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_infer_packet_source ON ai_infer(packet_id, source, id)")
         self._conn.commit()
 
@@ -347,15 +377,15 @@ class Store(SiteMixin):
         mac = str(mac or "").strip()
         if not mac:
             raise ValueError("MAC이 필요합니다")
-        with self.lock:
-            packets = int(self._conn.execute("SELECT COUNT(*) FROM packet WHERE mac=?", (mac,)).fetchone()[0] or 0)
+        with self.transaction() as conn:
+            packets = int(conn.execute("SELECT COUNT(*) FROM packet WHERE mac=?", (mac,)).fetchone()[0] or 0)
             if packets:
-                self._conn.execute("UPDATE device SET display_name='', updated_at=? WHERE mac=?", (_iso(), mac))
-                self._conn.commit()
+                conn.execute("UPDATE device SET display_name='', updated_at=? WHERE mac=?", (_iso(), mac))
                 return {"mac": mac, "display_name": "", "removed": False}
-            self._conn.execute("DELETE FROM sensor_config WHERE mac=?", (mac,))
-            self._conn.execute("DELETE FROM device WHERE mac=?", (mac,))
-            self._conn.commit()
+            conn.execute("DELETE FROM sensor_placement WHERE mac=?", (mac,))
+            conn.execute("DELETE FROM site_state WHERE mac=?", (mac,))
+            conn.execute("DELETE FROM sensor_config WHERE mac=?", (mac,))
+            conn.execute("DELETE FROM device WHERE mac=?", (mac,))
         return {"mac": mac, "display_name": "", "removed": True}
 
     # ---------------- 설정 JSON ----------------
@@ -436,8 +466,8 @@ class Store(SiteMixin):
         if self._packet_has_decoded:
             names.append("decoded_samples")
             values.append("")
-        with self.lock:
-            self._conn.execute(
+        with self.transaction() as conn:
+            conn.execute(
                 """
                 INSERT INTO device(mac, created_at, updated_at, last_gw, last_battery, last_sensor, last_at)
                 VALUES (?, ?, ?, ?, ?, 'ULTRASONIC', ?)
@@ -447,8 +477,7 @@ class Store(SiteMixin):
                 """,
                 (mac, received, received, str(item.get("gw") or ""), str(item.get("battery") or ""), received),
             )
-            cursor = self._conn.execute(
+            cursor = conn.execute(
                 f"INSERT INTO packet({', '.join(names)}) VALUES ({', '.join('?' for _ in names)})", values
             )
-            self._conn.commit()
             return int(cursor.lastrowid)

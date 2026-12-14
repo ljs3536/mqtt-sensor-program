@@ -382,6 +382,7 @@ html[data-theme="dark"] .sum-chip.state-caution b { color: var(--st-caution); }
 .list-state { font-size: 11px; font-weight: 800; padding: 1px 7px; border-radius: 999px; color: white; background: var(--c); }
 .list-state.state-late, .list-state.state-idle { color: #3b2f00; }
 .list-state.state-idle { color: #374151; }
+html[data-theme="dark"] .list-state.state-idle { color: #e5e7eb; }
 
 /* ---------- 범례(피드백 6번: ! = 배터리 부족, 종류 기호) ---------- */
 .legend-battery b {

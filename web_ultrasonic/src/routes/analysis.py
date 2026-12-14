@@ -24,7 +24,7 @@ def write_ultrasonic_db(body: dict):
     매시간 통계(ultra_stat)도 백그라운드로 새 보정값에 맞춰 다시 집계한다."""
     try:
         config = ultrasonic_db.save(store, body.get("config") or body)
-    except ValueError as exc:
+    except (ValueError, TypeError) as exc:
         raise HTTPException(400, str(exc)) from exc
     ultra_stats.start_rebuild_async(full_rebuild=True)
     return {"config": config}

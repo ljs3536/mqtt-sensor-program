@@ -10,8 +10,8 @@
         document.documentElement.setAttribute("data-theme", theme);
       })();
     </script>
-    <link rel="stylesheet" href="/static/style.css?v=37" />
-    <link rel="stylesheet" href="/static/theme.css?v=14" />
+    <link rel="stylesheet" href="/static/style.css?v=39" />
+    <link rel="stylesheet" href="/static/theme.css?v=16" />
     <!--
       초음파 진단모델(/model). 2026-12-02 탭 2개(데이터 확인 / 추론 테스트). 주소 끝 #data · #infer.
       모델 관리(이름·실시간 적용·임계치·삭제)는 설정 > 진단모델 탭(/settings#models, static/model-manage.js)으로 옮겼다.
@@ -766,12 +766,28 @@
       html[data-theme="dark"] .meter {
         background: #333;
       }
+      html[data-theme="dark"] .meter .mark {
+        background: #f8fafc;
+      }
+      html[data-theme="dark"] .result-line[data-tone="busy"] {
+        color: #93c5fd;
+      }
+      html[data-theme="dark"] .db-settings summary {
+        color: #f0a05a;
+      }
       html[data-theme="dark"] dialog.train-dialog {
         background: #1f1f1f;
         color: #e6e6e6;
       }
       html[data-theme="dark"] .dlg-summary {
         background: #2a2f36;
+      }
+      html[data-theme="dark"] .dlg-summary.warn {
+        background: #3a2a10;
+        color: #fcd34d;
+      }
+      html[data-theme="dark"] .dlg-body details summary {
+        color: #f0a05a;
       }
       html[data-theme="dark"] .dlg-done {
         background: #14261b;
@@ -1409,9 +1425,9 @@
     <script src="/static/hammer.min.js"></script>
     <script src="/static/chartjs-plugin-zoom.min.js"></script>
     <script src="/static/api.js?v=1"></script>
-    <script src="/static/graph.js?v=20"></script>
+    <script src="/static/graph.js?v=21"></script>
     <script src="/static/theme.js?v=5"></script>
-    <script src="/static/ultrasonic-db.js?v=4"></script>
-    <script src="/static/model.js?v=22"></script>
+    <script src="/static/ultrasonic-db.js?v=5"></script>
+    <script src="/static/model.js?v=23"></script>
   </body>
 </html>

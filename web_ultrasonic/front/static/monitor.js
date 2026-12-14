@@ -18,6 +18,10 @@ let wasLive = null;
 let lastKey = "";
 let lastTarget = "";
 let lastView = null;
+let lastLogText = null;
+let lastMacsSig = "";
+let lastNameMacsSig = "";
+let lastDeviceSig = "";
 
 const escapeHtml = (text) => String(text ?? "").replace(/[&<>"']/g, (ch) => (
   { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]
@@ -215,14 +219,16 @@ function draw(target, view) {
     info.textContent = "수신 대기";
     return;
   }
-  let top = 0;
-  view.db_y.forEach((value, i) => { if (value > view.db_y[top]) top = i; });
+  let top = -1;
+  (view.db_y || []).forEach((value, i) => {
+    if (value != null && Number.isFinite(value) && (top < 0 || value > view.db_y[top])) top = i;
+  });
   const chips = [
     `${target} · ${String(view.received_at).replace("T", " ").slice(0, 19)}`,
     `${view.x.length}점 · ${view.x[0]}~${view.x[view.x.length - 1]} kHz`,
-    `최대 ${Number(view.db_y[top]).toFixed(1)} ${view.db_label} @ ${Number(view.x[top]).toFixed(3)} kHz`,
-    view.db_formula,
   ];
+  if (top >= 0) chips.push(`최대 ${Number(view.db_y[top]).toFixed(1)} ${view.db_label} @ ${Number(view.x[top]).toFixed(3)} kHz`);
+  if (view.db_formula) chips.push(view.db_formula);
   info.innerHTML = chips.map((t) => `<span class="info-chip">${escapeHtml(t)}</span>`).join("");
 }
 
@@ -273,39 +279,65 @@ async function fillSavedMqtt() {
 }
 
 $("connect").onclick = async () => {
-  const { response, data } = await postJson("/api/monitor/connect", {
-    host: $("host").value, port: Number($("port").value), topic: $("topic").value,
-    qos: Number($("qos").value), csv_enabled: $("csvEnabled").checked,
-  });
-  if (!response.ok) alert(data.detail || "연결 실패");
-  else if (data.warning) alert(data.warning);
-  refresh();
+  const host = $("host").value.trim();
+  const portText = $("port").value.trim();
+  const port = Number(portText);
+  if (!host) return alert("브로커 호스트 주소를 입력하세요.");
+  if (!/^\d+$/.test(portText) || port < 1 || port > 65535) return alert("포트는 1~65535 사이의 정수여야 합니다.");
+  $("connect").disabled = true;
+  try {
+    const { response, data } = await postJson("/api/monitor/connect", {
+      host, port, topic: $("topic").value,
+      qos: Number($("qos").value), csv_enabled: $("csvEnabled").checked,
+    });
+    if (!response.ok) alert(data.detail || "연결 실패");
+    else if (data.warning) alert(data.warning);
+  } catch (error) {
+    alert(`연결 요청 실패: ${error.message || "서버 응답 없음"}`);
+  } finally {
+    $("connect").disabled = false;
+    refresh().catch(() => {});
+  }
 };
 $("disconnect").onclick = async () => {
   if (!confirm("수신을 끊을까요? 끊는 동안 센서 데이터가 저장되지 않고, 서버가 다시 켜져도 자동으로 연결하지 않습니다.")) return;
-  const response = await fetch("/api/monitor/disconnect", { method: "POST" });
-  const data = await readJson(response).catch(() => ({}));
-  if (data.warning) alert(data.warning);
-  refresh();
+  try {
+    const response = await fetch("/api/monitor/disconnect", { method: "POST" });
+    const data = await readJson(response).catch(() => ({}));
+    if (!response.ok) alert(data.detail || "연결 해제 실패");
+    else if (data.warning) alert(data.warning);
+  } catch (error) {
+    alert(`연결 해제 요청 실패: ${error.message || "서버 응답 없음"}`);
+  }
+  refresh().catch(() => {});
 };
-$("clearLog").onclick = () => fetch("/api/monitor/logs/clear", { method: "POST" }).then(() => refresh());
+$("clearLog").onclick = () => fetch("/api/monitor/logs/clear", { method: "POST" }).then(() => refresh()).catch(() => {});
 
 /* ---------------- 수신 MAC ---------------- */
 function renderMacs(devices, arrivals) {
-  $("macs").innerHTML = (devices || []).map((mac) => {
+  const list = devices || [];
+  const sig = JSON.stringify(list.map((mac) => {
     const stat = (arrivals || {})[mac] || {};
-    const label = macNames[mac] || "";
-    const name = label ? `<span class="mac-name" title="${escapeHtml(label)}">${escapeHtml(label)}</span>` : "";
-    const when = stat.last ? `<span class="mac-time">${stat.last}</span>` : "";
-    const count = stat.count ? `<span class="mac-count">${stat.count}</span>` : "";
-    return `<label class="mac-chip${label ? " named" : ""}" data-mac="${escapeHtml(mac)}"><input type="checkbox" value="${escapeHtml(mac)}" ${selectedMacs.has(mac) ? "checked" : ""}><span class="mac-addr">${escapeHtml(mac)}</span>${name}${when}${count}</label>`;
-  }).join("") || '<p class="hint">아직 받은 초음파 MAC이 없습니다.</p>';
+    return [mac, macNames[mac] || "", stat.last || "", stat.count || 0, selectedMacs.has(mac) ? 1 : 0];
+  }));
+  if (sig !== lastMacsSig) {
+    lastMacsSig = sig;
+    $("macs").innerHTML = list.map((mac) => {
+      const stat = (arrivals || {})[mac] || {};
+      const label = macNames[mac] || "";
+      const name = label ? `<span class="mac-name" title="${escapeHtml(label)}">${escapeHtml(label)}</span>` : "";
+      const when = stat.last ? `<span class="mac-time">${stat.last}</span>` : "";
+      const count = stat.count ? `<span class="mac-count">${stat.count}</span>` : "";
+      return `<label class="mac-chip${label ? " named" : ""}" data-mac="${escapeHtml(mac)}"><input type="checkbox" value="${escapeHtml(mac)}" ${selectedMacs.has(mac) ? "checked" : ""}><span class="mac-addr">${escapeHtml(mac)}</span>${name}${when}${count}</label>`;
+    }).join("") || '<p class="hint">아직 받은 초음파 MAC이 없습니다.</p>';
+  }
   $("macCount").textContent = `${selectedMacs.size}개 선택`;
 }
 $("macs").addEventListener("change", (event) => {
   const input = event.target;
   if (!input.value) return;
   if (input.checked) selectedMacs.add(input.value); else selectedMacs.delete(input.value);
+  lastMacsSig = "";
   $("macCount").textContent = `${selectedMacs.size}개 선택`;
   if (input.checked) {
     $("nameMac").value = input.value;
@@ -313,18 +345,20 @@ $("macs").addEventListener("change", (event) => {
   }
   showRetain();
 });
-// 칩의 MAC 글자를 누르면 그 MAC 그래프(체크와 별개).
+// 칩의 MAC 글자를 누르면 그 MAC 그래프(체크와 별개 — label 기본 체크 토글은 막는다).
 $("macs").addEventListener("click", (event) => {
   const chip = event.target.closest(".mac-chip");
   if (!chip || event.target.tagName === "INPUT") return;
+  event.preventDefault();
   if ($("device").querySelector(`option[value="${CSS.escape(chip.dataset.mac)}"]`)) {
     $("device").value = chip.dataset.mac;
     graphDevice = chip.dataset.mac;
-    refresh();
+    refresh().catch(() => {});
   }
 });
 $("clearMacs").onclick = () => {
   selectedMacs.clear();
+  lastMacsSig = "";
   document.querySelectorAll("#macs input").forEach((input) => { input.checked = false; });
   $("macCount").textContent = "0개 선택";
   showRetain();
@@ -406,10 +440,19 @@ async function command(action) {
   }
   const buttons = [$("apply"), $("query"), $("clearRetain")];
   buttons.forEach((b) => (b.disabled = true));
-  const { response, data } = await postJson("/api/monitor/command", {
-    action, macs,
-    ultra_mode: $("ultraMode").value, ultra_commpath: $("ultraCommpath").value, ultra_period: $("ultraPeriod").value.trim(),
-  }).finally(() => buttons.forEach((b) => (b.disabled = false)));
+  let response;
+  let data;
+  try {
+    ({ response, data } = await postJson("/api/monitor/command", {
+      action, macs,
+      ultra_mode: $("ultraMode").value, ultra_commpath: $("ultraCommpath").value, ultra_period: $("ultraPeriod").value.trim(),
+    }));
+  } catch (error) {
+    alert(`명령 요청 실패: ${error.message || "서버 응답 없음"}`);
+    return false;
+  } finally {
+    buttons.forEach((b) => (b.disabled = false));
+  }
   if (!response.ok) {
     alert(data.detail || "명령 실패");
     return false;
@@ -537,6 +580,9 @@ function refreshNameMacs() {
   const values = [...document.querySelectorAll("#macs input")].map((input) => input.value).filter(Boolean);
   const manual = $("manualMac").value.trim();
   if (manual && !values.includes(manual)) values.push(manual);
+  const sig = JSON.stringify(values.map((mac) => [mac, macNames[mac] || ""]));
+  if (sig === lastNameMacsSig) return;
+  lastNameMacsSig = sig;
   $("nameMac").innerHTML = values.length
     ? values.map((mac) => `<option value="${escapeHtml(mac)}">${escapeHtml(macNames[mac] ? `${mac} · ${macNames[mac]}` : mac)}</option>`).join("")
     : '<option value="">MAC 없음</option>';
@@ -548,29 +594,52 @@ async function loadName() {
     $("deviceName").value = "";
     return;
   }
-  const response = await fetch(`/api/db/profile?mac=${encodeURIComponent($("nameMac").value)}`);
-  const data = await readJson(response).catch(() => ({}));
-  if (!response.ok) {
-    $("nameStatus").textContent = data.detail || "이름 조회 실패";
-    return;
+  try {
+    const response = await fetch(`/api/db/profile?mac=${encodeURIComponent($("nameMac").value)}`);
+    const data = await readJson(response).catch(() => ({}));
+    if (!response.ok) {
+      $("nameStatus").textContent = data.detail || "이름 조회 실패";
+      return;
+    }
+    $("deviceName").value = data.display_name || "";
+  } catch (error) {
+    $("nameStatus").textContent = `이름 조회 실패: ${error.message || "서버 응답 없음"}`;
   }
-  $("deviceName").value = data.display_name || "";
 }
 $("nameMac").addEventListener("change", () => loadName());
 $("saveDeviceName").onclick = async () => {
   refreshNameMacs();
   if (!$("nameMac").value) return alert("이름을 저장할 MAC을 선택하세요.");
-  const { response, data } = await postJson("/api/db/device-name", { mac: $("nameMac").value, display_name: $("deviceName").value.trim() });
-  if (!response.ok) return alert(data.detail || "이름 저장 실패");
-  $("nameStatus").textContent = `${data.mac} 이름을 '${data.display_name}'로 저장했습니다.`;
-  refresh().catch(() => {});
+  try {
+    const { response, data } = await postJson("/api/db/device-name", { mac: $("nameMac").value, display_name: $("deviceName").value.trim() });
+    if (!response.ok) return alert(data.detail || "이름 저장 실패");
+    $("nameStatus").textContent = `${data.mac} 이름을 '${data.display_name}'로 저장했습니다.`;
+    refresh().catch(() => {});
+  } catch (error) {
+    alert(`이름 저장 요청 실패: ${error.message || "서버 응답 없음"}`);
+  }
 };
 
 /* ---------------- 상태 갱신 ---------------- */
+function showPollError() {
+  const status = $("linkStatus");
+  if (!status) return;
+  status.className = "pill off";
+  status.textContent = "서버 응답 없음";
+}
+
 async function refresh() {
   const query = graphDevice ? `?device=${encodeURIComponent(graphDevice)}` : "";
-  const data = await (await fetch(`/api/monitor/state${query}`)).json();
-  monitorLive = !!data.connected;
+  let data;
+  try {
+    const response = await fetch(`/api/monitor/state${query}`);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    data = await response.json();
+  } catch (error) {
+    showPollError();
+    throw error;
+  }
+  monitorLive = !!data.active;
   macNames = data.names || {};
   lastState = data;
   showConnection(data);
@@ -578,21 +647,30 @@ async function refresh() {
     ? `저장 폴더: ${data.csv_dir}`
     : "CSV 체크 시 연결 중 수신 데이터를 HEX와 decoded CSV로 저장합니다(DB에는 항상 저장).";
   const log = $("log");
-  log.textContent = (data.logs || []).join("\n");
-  log.scrollTop = log.scrollHeight;
+  const nextLog = (data.logs || []).join("\n");
+  if (nextLog !== lastLogText) {
+    const atBottom = lastLogText === null || (log.scrollHeight - log.scrollTop - log.clientHeight) < 32;
+    lastLogText = nextLog;
+    log.textContent = nextLog;
+    if (atBottom) log.scrollTop = log.scrollHeight;
+  }
   renderMacs(data.devices || [], data.arrivals || {});
   refreshNameMacs();
   const box = $("device");
   const devices = data.graph_devices || [];
-  const previous = box.value;
-  box.innerHTML = '<option value="">최근 수신</option>' + devices.map((id) => `<option value="${escapeHtml(id)}">${escapeHtml(macNames[id] ? `${id} · ${macNames[id]}` : id)}</option>`).join("");
-  box.value = previous && devices.includes(previous) ? previous : "";
+  const deviceSig = JSON.stringify(devices.map((id) => [id, macNames[id] || ""]));
+  if (deviceSig !== lastDeviceSig) {
+    lastDeviceSig = deviceSig;
+    const previous = box.value;
+    box.innerHTML = '<option value="">최근 수신</option>' + devices.map((id) => `<option value="${escapeHtml(id)}">${escapeHtml(macNames[id] ? `${id} · ${macNames[id]}` : id)}</option>`).join("");
+    box.value = previous && devices.includes(previous) ? previous : "";
+  }
   graphDevice = box.value;
   draw(data.target, data.latest);
   showRetain();
   showCollect(data.collect_pending);
 }
-$("device").onchange = () => { graphDevice = $("device").value; refresh(); };
+$("device").onchange = () => { graphDevice = $("device").value; refresh().catch(() => {}); };
 $("manualMac").addEventListener("input", refreshNameMacs);
 
 refresh().then(() => loadName()).catch(() => {});

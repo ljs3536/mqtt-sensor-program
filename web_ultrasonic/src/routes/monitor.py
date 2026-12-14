@@ -9,13 +9,16 @@ router = APIRouter()
 
 
 @router.post("/api/monitor/connect")
-async def monitor_connect(body: dict):
-    """수신 모니터를 브로커에 연결한다."""
-    host = str(body.get("host") or "127.0.0.1").strip()
-    port = int(body.get("port") or 1883)
-    topic = str(body.get("topic") or "D/#").strip()  # 초음파 전용 기본(화면 기본값과 같음)
-    csv_enabled = bool(body.get("csv_enabled", True))
+def monitor_connect(body: dict):
+    """수신 모니터를 브로커에 연결한다. 동기 블로킹(MQTT connect)이 있으므로 def(스레드풀)로 실행한다."""
     try:
+        host = str(body.get("host") or "127.0.0.1").strip()
+        raw_port = body.get("port")
+        port = 1883 if raw_port in (None, "") else int(raw_port)
+        if not (1 <= port <= 65535):
+            raise ValueError("포트는 1~65535 사이여야 합니다")
+        topic = str(body.get("topic") or "D/#").strip()  # 초음파 전용 기본(화면 기본값과 같음)
+        csv_enabled = bool(body.get("csv_enabled", True))
         qos = subscribe_qos(body.get("qos"))
         monitor.connect_mqtt(host, port, topic, csv_enabled=csv_enabled, qos=qos)
     except Exception as exc:

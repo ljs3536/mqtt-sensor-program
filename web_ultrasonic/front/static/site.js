@@ -94,6 +94,7 @@
       case "late": return `수신 지연 · 마지막 ${ago(s.age_s)}`;
       case "stopped": return "측정 중지됨";
       case "none": return "받은 데이터 없음";
+      case "unknown": return s.age_s == null ? "주기 미상" : `주기 미상 · 마지막 ${ago(s.age_s)}`;
       case "offline": return s.age_s == null ? "수신 꺼짐" : `수신 꺼짐 · 마지막 ${ago(s.age_s)}`;
       default: return s.age_s == null ? "-" : `${ago(s.age_s)} 수신`;
     }
@@ -217,7 +218,7 @@
     planStage.style.transform = view.zoom === 1 ? "" : `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`;
     planStage.style.setProperty("--zoom", String(view.zoom));
     if ($("zoomText")) $("zoomText").textContent = `${Math.round(view.zoom * 100)}%`;
-    if (openMac) showCard(openMac);
+    if (openMac) positionCard(openMac);
   }
   function resetView() {
     view.zoom = 1;
@@ -428,6 +429,7 @@
   }
 
   function paintMarkers() {
+    if (drag) return;
     if (!plan()) {
       markerLayer.innerHTML = "";
       return;
@@ -455,6 +457,7 @@
     const query = ($("listSearch") ? $("listSearch").value : "").replace(/\s+/g, "").toLowerCase();
     if (query) shown = shown.filter((s) => `${s.name}${s.mac}`.replace(/\s+/g, "").toLowerCase().includes(query));
     if ($("listCount")) $("listCount").textContent = shown.length === all.length ? String(all.length) : `${shown.length}/${all.length}`;
+    const prevScroll = sensorList.scrollTop;
     sensorList.innerHTML = shown.length
       ? shown
           .map((s) => {
@@ -472,6 +475,7 @@
           })
           .join("")
       : `<li class="list-empty">${emptyText(all.length)}</li>`;
+    sensorList.scrollTop = prevScroll;
   }
   /** 목록이 비었을 때 문구. 편집에서 '평면도 없음'이 비면 모두 놓였다는 뜻이다. */
   function emptyText(total) {
@@ -519,18 +523,24 @@
     badge.textContent = String(fresh);
     if ($("eventTools")) $("eventTools").hidden = listTab !== "events";
     if ($("ackAll")) $("ackAll").disabled = !all.some((e) => !e.acked_at);
+    const prevScroll = box.scrollTop;
     box.innerHTML = list.length
       ? list.map((e) => eventHtml(e, true)).join("")
       : `<li class="list-empty">${all.length ? "확인하지 않은 알림이 없습니다." : "아직 상태 변화 기록이 없습니다. 수신 중일 때 1분마다 확인해 바뀐 것만 남깁니다."}</li>`;
+    box.scrollTop = prevScroll;
   }
   /** 알림 확인을 서버에 보내고 상태를 다시 읽는다. body = {ids:[...]} 또는 {all:true}. */
   async function ackEvents(body) {
-    const { response, data } = await postJson("/api/site/events/ack", body);
-    if (!response.ok) {
-      alert(data.detail || "확인 처리 실패");
-      return;
+    try {
+      const { response, data } = await postJson("/api/site/events/ack", body);
+      if (!response.ok) {
+        alert(data.detail || "확인 처리 실패");
+        return;
+      }
+      loadStatus();
+    } catch (error) {
+      alert(`확인 처리 요청 실패: ${error.message || "서버 응답 없음"}`);
     }
-    loadStatus();
   }
   on("ackAll", "click", () => {
     if (confirm("확인하지 않은 알림을 모두 확인 처리할까요? 목록에서 사라지고 기록은 남습니다.")) ackEvents({ all: true });
@@ -562,12 +572,25 @@
   });
 
   // ---------- 정보 카드(view) ----------
+  function positionCard(mac, anchor) {
+    if (!card || card.hidden) return;
+    const box = (anchor || document.querySelector(`.sensor-marker[data-mac="${CSS.escape(mac)}"]`) || sensorList).getBoundingClientRect();
+    const width = card.offsetWidth;
+    const height = card.offsetHeight;
+    let left = box.right + 10;
+    if (left + width > window.innerWidth - 8) left = Math.max(8, box.left - width - 10);
+    const top = Math.min(window.innerHeight - height - 8, Math.max(8, box.top - 10));
+    card.style.left = `${left}px`;
+    card.style.top = `${top}px`;
+  }
+
   function showCard(mac, anchor) {
     const s = sensorBy(mac);
     if (!s || !card) {
       hideCard();
       return;
     }
+    const moreOpen = !card.hidden && openMac === mac && Boolean(card.querySelector(".card-more") && card.querySelector(".card-more").open);
     openMac = mac;
     // 마지막 진단모델 추론(web_ultrasonic, 2026-12-02). 이상이면 빨간 줄, 정상이면 초록 줄. 누르면 진단모델로 간다.
     const ai = s.ai;
@@ -590,7 +613,7 @@
         <dt>마지막 수신</dt><dd>${s.last_at ? `${ago(s.age_s)} <small>${esc(s.last_at.replace("T", " ").slice(0, 19))}</small>` : "-"}</dd>
         <dt>배터리</dt><dd>${batteryHtml(s, true) || "-"}${s.battery_state === "low" ? ' <b class="battery-warn">부족</b>' : ""}</dd>
       </dl>
-      <details class="card-more">
+      <details class="card-more"${moreOpen ? " open" : ""}>
         <summary>자세히</summary>
         <dl>
           <dt>MAC</dt><dd>${esc(s.mac)} · ${KIND_LABEL[s.kind] || "-"}</dd>
@@ -605,14 +628,7 @@
       </div>`;
     card.hidden = false;
     // 아이콘 옆에 띄운다. 화면 밖으로 나가면 안쪽으로 당긴다.
-    const box = (anchor || document.querySelector(`.sensor-marker[data-mac="${CSS.escape(mac)}"]`) || sensorList).getBoundingClientRect();
-    const width = card.offsetWidth;
-    const height = card.offsetHeight;
-    let left = box.right + 10;
-    if (left + width > window.innerWidth - 8) left = Math.max(8, box.left - width - 10);
-    const top = Math.min(window.innerHeight - height - 8, Math.max(8, box.top - 10));
-    card.style.left = `${left}px`;
-    card.style.top = `${top}px`;
+    positionCard(mac, anchor);
   }
   /** 정보 카드 위쪽 센서 사진(설정 '장치' 표에서 MAC마다 올린 것). 없으면 빈 문자열.
    *  높이를 CSS로 고정해(이미지가 늦게 와도) 카드 위치 계산(offsetHeight)이 바뀌지 않게 한다. 누르면 원본을 새 탭에. */
@@ -642,7 +658,7 @@
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape") hideCard();
     });
-    window.addEventListener("scroll", () => openMac && showCard(openMac), { passive: true });
+    window.addEventListener("scroll", () => openMac && positionCard(openMac), { passive: true });
   }
 
   // ---------- view: 타일·목록 누르기 ----------
@@ -730,16 +746,24 @@
   });
   document.addEventListener("pointerup", (event) => {
     if (!drag) return;
-    const at = ratioAt(event.clientX, event.clientY) || (drag.fromList ? null : drag.last);
-    if (drag.ghost) drag.ghost.remove();
+    const activeDrag = drag;
+    drag = null;
+    const at = ratioAt(event.clientX, event.clientY) || (activeDrag.fromList ? null : activeDrag.last);
+    if (activeDrag.ghost) activeDrag.ghost.remove();
     if (at) {
       // 센서 하나는 평면도 한 장에만: 다른 평면도에 있던 자리는 지우고 지금 평면도에 놓는다.
-      draft = draft.filter((p) => p.mac !== drag.mac).concat([{ plan_id: activeId, mac: drag.mac, x: at.x, y: at.y }]);
+      draft = draft.filter((p) => p.mac !== activeDrag.mac).concat([{ plan_id: activeId, mac: activeDrag.mac, x: at.x, y: at.y }]);
       changed();
-    } else if (!drag.fromList) {
+    } else if (!activeDrag.fromList) {
       paintMarkers();
     }
+  });
+  document.addEventListener("pointercancel", () => {
+    if (!drag) return;
+    const activeDrag = drag;
     drag = null;
+    if (activeDrag.ghost) activeDrag.ghost.remove();
+    if (!activeDrag.fromList) paintMarkers();
   });
 
   // ---------- edit: 저장 / 되돌리기 ----------
@@ -768,15 +792,19 @@
       alert("평면도를 먼저 추가해 주세요.");
       return;
     }
-    const { response, data } = await postJson("/api/site/placements", { items: draft });
-    if (!response.ok) {
-      alert(data.detail || "저장 실패");
-      return;
+    try {
+      const { response, data } = await postJson("/api/site/placements", { items: draft });
+      if (!response.ok) {
+        alert(data.detail || "저장 실패");
+        return;
+      }
+      placements = data.placements || [];
+      draft = placements.map((p) => ({ ...p }));
+      setDirty(false);
+      paintPlan();
+    } catch (error) {
+      alert(`배치 저장 요청 실패: ${error.message || "서버 응답 없음"}`);
     }
-    placements = data.placements || [];
-    draft = placements.map((p) => ({ ...p }));
-    setDirty(false);
-    paintPlan();
   });
   if (EDIT) {
     window.addEventListener("beforeunload", (event) => {
@@ -911,6 +939,12 @@
   paintLegend();
 
   // ---------- 시작 ----------
+  window.SitePage = {
+    refresh() {
+      loadPlans().catch(() => {});
+      loadStatus();
+    },
+  };
   loadPlans().catch((error) => alert("평면도를 읽지 못했습니다: " + error.message));
   loadStatus();
   schedule();

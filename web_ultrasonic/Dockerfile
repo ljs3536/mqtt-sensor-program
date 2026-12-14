@@ -36,9 +36,10 @@ RUN pip install --no-cache-dir -r requirements.txt
 # 소스. DB·CSV·평면도·모델 파일은 Dockerfile.dockerignore가 뺀다.
 COPY web_ultrasonic ./web_ultrasonic
 
-# 기본 모델 두 파일을 첫 실행 복사 원본 폴더(paths.DEFAULT_MODEL_SEED_DIR)에 담는다.
+# 기본 모델 두 파일을 첫 실행 복사 원본 폴더(paths.DEFAULT_MODEL_SEED_DIR)에 담고 중복 복사된 models/는 비운다.
 # (.dockerignore가 web_ultrasonic/models/ 안에서 이 두 파일만 들여보낸다.)
 COPY web_ultrasonic/models/default.ckpt web_ultrasonic/models/default_prototype.npy ./web_ultrasonic/default_model/
+RUN rm -rf ./web_ultrasonic/models
 
 # 시작 스크립트(web_db와 공용): 수신 CSV 폴더 주인으로 사용자를 바꿔 실행한다.
 # Windows에서 받아도 되게 줄 끝 CR을 지운다.
@@ -53,8 +54,8 @@ ENTRYPOINT ["/usr/local/bin/sensor-entrypoint"]
 
 EXPOSE 8083
 
-# 센서 현황 상태 API가 응답하면 정상. MQTT 연결·AI 서버 연결 여부와는 상관없다.
+# DB 잠금 없는 경량 헬스체크 API가 응답하면 정상. MQTT·AI 서버 연결 여부와는 상관없다.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8083/api/site/status', timeout=4)"
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8083/api/health', timeout=4)"
 
 CMD ["python", "-m", "uvicorn", "web_ultrasonic.server:app", "--host", "0.0.0.0", "--port", "8083", "--workers", "1"]
