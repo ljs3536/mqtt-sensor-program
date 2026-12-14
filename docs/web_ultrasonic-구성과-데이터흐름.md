@@ -156,7 +156,7 @@ AI 서버가 꺼져 있어도 수신·저장은 영향이 없다. 오류 로그�
 | --- | --- |
 | `GET /api/health` | 상태 확인. DB를 건드리지 않고 `{ok: true}`만 돌려준다(Docker `HEALTHCHECK`용) |
 | `POST /api/monitor/connect`, `disconnect`, `logs/clear` · `GET /api/monitor/state` | 수신 연결, 상태, 최신 스펙트럼 |
-| `POST /api/monitor/command` | 초음파 MODE 적용(`apply`), 설정 조회(`query`), retain 삭제(`clear`). MAC 1대만 |
+| `POST /api/monitor/command` | 초음파 MODE 적용(`apply`), 설정 조회(`query`), retain 삭제(`clear`). `macs` 목록 전체(최대 100대)에 MAC마다 보내고, 일부 실패 시 실패 목록을 400으로 알림 |
 | `GET /api/db/devices`, `profile` · `POST/DELETE /api/db/device-name` · `POST /api/db/device-visible` | 장치 |
 | `GET/POST /api/analysis/ultrasonic-db` | dB SPL 환산 설정(저장하면 통계 전체 재집계, 잘못된 값은 400) |
 | `GET /api/model/status` | AI 서버, 학습 기본값, 자동 추론, 기본 모델 상태 |

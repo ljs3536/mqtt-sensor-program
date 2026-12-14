@@ -9,8 +9,8 @@
 # 모델 파일 경로는 웹이 요청에 넣어 준다(학습 saveUrl, 추론 url = 웹의 모델 폴더 /data/models).
 # 그래서 이 컨테이너도 웹과 같은 서버 폴더를 같은 경로 /data/models로 연결해야 한다(docker-compose.yml).
 #
-# 메모리: 프로세스 = uvicorn 1개 + 추론 워커 4개 + 학습 워커 4개(fast_server.py INFER_WORKERS·TRAIN_WORKERS).
-# 워커마다 torch를 올리므로 처음부터 수 GB를 쓸 수 있다. 개발 서버 메모리가 모자라면 그 두 값을 줄인다.
+# 메모리: 프로세스 = uvicorn 1개 + 추론 워커 2개 + 학습 워커 1개(기본값, FAST_INFER_WORKERS·FAST_TRAIN_WORKERS).
+# 워커마다 torch를 올리므로 처음부터 메모리를 사용한다. 서버 메모리에 맞춰 compose 환경변수로 조정한다.
 # torch는 CPU판(requirements.txt의 --extra-index-url). GPU 없음.
 
 FROM python:3.11-slim

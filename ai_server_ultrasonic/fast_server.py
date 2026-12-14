@@ -7,6 +7,7 @@
 - 워커 수(FAST_INFER_WORKERS / FAST_TRAIN_WORKERS)와 OpenMP 스레드 수를 환경변수로 제어한다.
 """
 
+from collections import deque
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 import subprocess
@@ -63,6 +64,9 @@ def create_worker(module_name):
     """워커 하나를 띄운다. 일반 Python과 Nuitka 컴파일(.so) 환경 모두 지원한다."""
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
+    # PYTHONSAFEPATH 등 환경에서도 워커가 ROOT_DIR(/app)의 패키지와 Nuitka .so를 찾을 수 있게 한다.
+    existing_pypath = env.get("PYTHONPATH", "").strip()
+    env["PYTHONPATH"] = f"{ROOT_DIR}{os.pathsep}{existing_pypath}" if existing_pypath else str(ROOT_DIR)
     # PyTorch / OpenMP 스레드 과구독(CPU 스래싱) 방지
     env.setdefault("OMP_NUM_THREADS", "2")
     env.setdefault("MKL_NUM_THREADS", "2")
@@ -94,24 +98,35 @@ class Worker:
     """워커 프로세스 1개. 출력은 별도 스레드가 줄 단위로 읽어 큐에 넣는다."""
 
     def __init__(self, module_name):
+        self.module_name = module_name
+        self.killed = False
         self.proc = create_worker(module_name)
         self.lines = queue.Queue()
-        threading.Thread(target=self._pump, args=(self.proc, self.lines), daemon=True).start()
+        threading.Thread(target=self._pump, args=(self,), daemon=True).start()
 
     @staticmethod
-    def _pump(proc, lines):
+    def _pump(worker):
+        recent = deque(maxlen=20)
         try:
-            for line in proc.stdout:
-                lines.put(line)
+            for line in worker.proc.stdout:
+                text = line.strip()
+                if text:
+                    recent.append(text)
+                worker.lines.put(line)
         except Exception:
             pass
         finally:
-            lines.put(None)  # EOF 신호
+            if not worker.killed:
+                code = worker.proc.poll()
+                tail = " | ".join(recent) if recent else "(출력 없음)"
+                log(f"{worker.module_name} 워커 예기치 않은 종료(code={code}): {tail}")
+            worker.lines.put(None)  # EOF 신호
 
     def alive(self):
         return self.proc.poll() is None
 
     def kill(self):
+        self.killed = True
         try:
             self.proc.kill()
         except Exception:
@@ -159,6 +174,7 @@ class WorkerPool:
             _, worker = entry
             self.cancelled.add(location)
             # 락 안에서 즉시 SIGKILL을 보내 다른 요청에 재할당된 뒤 오종료되는 레이스를 차단한다.
+            worker.killed = True
             try:
                 worker.proc.kill()
             except Exception:

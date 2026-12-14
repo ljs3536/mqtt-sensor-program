@@ -112,10 +112,12 @@
   function batteryHtml(s, withMax) {
     if (s.battery_level == null) return "";
     const low = s.battery_state === "low";
-    // battery_level은 서버가 정한 표시값(site_status.BATTERY_DISPLAY_FIXED면 고정값)이다. 화면에는 고정 여부·받은 값을 보이지 않는다(시연용).
-    return `<span class="battery${low ? " low" : ""}" title="배터리 ${s.battery_level} / 10${low ? " (부족)" : ""}">` +
-      `<i style="width:${Math.max(0, Math.min(10, s.battery_level)) * 10}%"></i></span>` +
-      `<span class="battery-num${low ? " low" : ""}">${esc(s.battery_level)}${withMax ? " / 10" : ""}</span>`;
+    // battery_level은 서버가 센서 batteryRmin(0~10)을 ×10 한 표시값(0~100, site_status.battery_percent)이다.
+    // 막대 너비는 그 값을 그대로 %로 쓴다. 원본 값(s.battery)은 툴팁에만 보인다.
+    const level = Math.max(0, Math.min(100, Number(s.battery_level) || 0));
+    return `<span class="battery${low ? " low" : ""}" title="배터리 ${level} / 100 (센서 값 ${esc(s.battery)})${low ? " · 부족" : ""}">` +
+      `<i style="width:${level}%"></i></span>` +
+      `<span class="battery-num${low ? " low" : ""}">${level}${withMax ? " / 100" : ""}</span>`;
   }
   const STATE_TEXT = Object.fromEntries(STATES);
   // 이름이 없으면 MAC 전체(뒤 몇 자리만 쓰면 312270처럼 겹치는 MAC이 많다).

@@ -1,6 +1,7 @@
 """초음파 서버 묶음 만들기: sensor-ultra.tar(웹 + AI 이미지 2개) + docker-compose.yml.
 
     python docker/make_bundle_ultrasonic.py              # 두 이미지 빌드 → docker-bundle-ultrasonic/ 에 두 파일
+    python docker/make_bundle_ultrasonic.py --release    # 납품용(AI 서버를 Nuitka Dockerfile.release로 빌드)
     python docker/make_bundle_ultrasonic.py --no-build   # 이미 빌드한 이미지를 저장만
     python docker/make_bundle_ultrasonic.py --web-only   # 웹만 다시 빌드(AI 이미지는 있는 것을 그대로 저장)
     python docker/make_bundle_ultrasonic.py --release # Nuitka 빌드

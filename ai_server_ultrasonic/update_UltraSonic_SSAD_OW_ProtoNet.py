@@ -118,7 +118,8 @@ def calc_threshold(val_scores):
 class BaseTrainer(pl.LightningModule):
     def __init__(self, n_filters, n_support, n_query, n, m, lr, normal_signals):
         super().__init__()
-        self.save_hyperparameters(ignore=['normal_signals'])
+        # logger=False·enable_checkpointing=False라 self.hparams를 쓰지 않으며,
+        # save_hyperparameters()는 inspect.currentframe()을 써서 Nuitka 컴파일 시 깨질 수 있어 호출하지 않는다.
         self.n_filters = n_filters
         self.n_support = n_support
         self.n_query = n_query
@@ -171,7 +172,7 @@ def main():
             np.random.seed(42)
             torch.manual_seed(42)
             location = str(payload['location'] or '').strip()
-            if not _SAFE_LOCATION.match(location) or '..' in location:
+            if not _SAFE_LOCATION.match(location) or '..' in location or location.startswith('.'):
                 raise ValueError('유효하지 않은 location 형식입니다')
             sensor_data_list = payload['sensorData']
             # 2026-12-02: saveUrl이 없으면 LDMS 폴더(C:/LDMS/...)에 몰래 쓰던 기본값을 없앴다. 저장 위치는 부르는 쪽이 정한다.

@@ -2,8 +2,9 @@
  * 센서 수신 모니터(web_ultrasonic, 초음파 전용).
  *
  * - 연결: 브로커 연결·해제, CSV 저장, 구독 QoS. 서버는 마지막 연결을 기억해 다시 켜지면 그 주소로 다시 연결한다.
- * - 수신 MAC 칩: 이름·마지막 수신·받은 수. 칩을 누르면 그 MAC 그래프, 체크한 MAC(1대)이 명령 대상.
- * - 센서 명령: 초음파 MODE 0/1(설정 적용, retain) · 현재 설정 조회(CONFIG ?).
+ * - 수신 MAC 칩: 이름·마지막 배터리(0~100)·RSSI·마지막 수신·받은 수. 칩을 누르면 그 MAC 그래프.
+ *   체크한 MAC 전체가 명령 대상('전체 선택'·'선택 해제' 버튼).
+ * - 센서 명령: 초음파 MODE 0/1(설정 적용, retain) · 현재 설정 조회(CONFIG ?) · retain 삭제. 체크한 MAC마다 보낸다.
  * - 표시 이름 저장.
  * - 그래프: 위 FFT 크기 M, 아래 추정 dB SPL. graph.js(GraphView) 조작·축 고정.
  * - 연결 중일 때만 1초마다 /api/monitor/state를 부른다(탭이 안 보이면 쉼).
@@ -318,7 +319,8 @@ function renderMacs(devices, arrivals) {
   const list = devices || [];
   const sig = JSON.stringify(list.map((mac) => {
     const stat = (arrivals || {})[mac] || {};
-    return [mac, macNames[mac] || "", stat.last || "", stat.count || 0, selectedMacs.has(mac) ? 1 : 0];
+    return [mac, macNames[mac] || "", stat.last || "", stat.count || 0, stat.battery_pct ?? "", stat.rssi || "",
+      selectedMacs.has(mac) ? 1 : 0];
   }));
   if (sig !== lastMacsSig) {
     lastMacsSig = sig;
@@ -328,11 +330,29 @@ function renderMacs(devices, arrivals) {
       const name = label ? `<span class="mac-name" title="${escapeHtml(label)}">${escapeHtml(label)}</span>` : "";
       const when = stat.last ? `<span class="mac-time">${stat.last}</span>` : "";
       const count = stat.count ? `<span class="mac-count">${stat.count}</span>` : "";
-      return `<label class="mac-chip${label ? " named" : ""}" data-mac="${escapeHtml(mac)}"><input type="checkbox" value="${escapeHtml(mac)}" ${selectedMacs.has(mac) ? "checked" : ""}><span class="mac-addr">${escapeHtml(mac)}</span>${name}${when}${count}</label>`;
+      return `<label class="mac-chip${label ? " named" : ""}" data-mac="${escapeHtml(mac)}"><input type="checkbox" value="${escapeHtml(mac)}" ${selectedMacs.has(mac) ? "checked" : ""}><span class="mac-addr">${escapeHtml(mac)}</span>${name}${macMetaHtml(stat)}${when}${count}</label>`;
     }).join("") || '<p class="hint">아직 받은 초음파 MAC이 없습니다.</p>';
   }
   $("macCount").textContent = `${selectedMacs.size}개 선택`;
 }
+/**
+ * MAC 칩의 마지막 배터리·RSSI 배지. 서버 arrivals[mac]의 battery_pct(센서 batteryRmin 0~10 ×10 = 0~100)와 rssi(apRssi).
+ * 값이 없으면 그 배지를 빼고, 툴팁에 센서 원본 값과 AP 이름을 보인다. 30 이하는 부족 색(센서 현황과 같은 기준).
+ */
+const BATTERY_LOW_PCT = 30;
+function macMetaHtml(stat) {
+  const parts = [];
+  if (stat.battery_pct !== null && stat.battery_pct !== undefined) {
+    const low = Number(stat.battery_pct) <= BATTERY_LOW_PCT;
+    parts.push(`<span class="mac-meta mac-battery${low ? " low" : ""}" title="배터리 ${stat.battery_pct} / 100 (센서 값 batteryRmin=${escapeHtml(stat.battery)})">배터리 ${escapeHtml(stat.battery_pct)}</span>`);
+  }
+  if (stat.rssi !== undefined && stat.rssi !== "") {
+    const ap = stat.ssid ? ` · AP ${escapeHtml(stat.ssid)}` : "";
+    parts.push(`<span class="mac-meta mac-rssi" title="신호 세기 apRssi=${escapeHtml(stat.rssi)}${ap}">RSSI ${escapeHtml(stat.rssi)}</span>`);
+  }
+  return parts.join("");
+}
+
 $("macs").addEventListener("change", (event) => {
   const input = event.target;
   if (!input.value) return;
@@ -356,6 +376,17 @@ $("macs").addEventListener("click", (event) => {
     refresh().catch(() => {});
   }
 });
+// 지금 목록에 보이는 수신 MAC을 모두 체크한다(직접 입력 MAC은 따로 더해진다).
+$("selectAllMacs").onclick = () => {
+  document.querySelectorAll("#macs input[type=checkbox]").forEach((input) => {
+    if (!input.value) return;
+    input.checked = true;
+    selectedMacs.add(input.value);
+  });
+  lastMacsSig = "";
+  $("macCount").textContent = `${selectedMacs.size}개 선택`;
+  showRetain();
+};
 $("clearMacs").onclick = () => {
   selectedMacs.clear();
   lastMacsSig = "";
@@ -374,8 +405,8 @@ function commandTargets() {
 
 /* ---------------- 센서 명령 ---------------- */
 const ULTRA_NOTES = {
-  0: "운영: 60초(1분) 이상 · Rev 2 센서 · 대상 MAC 1대",
-  1: "데이터 수집: 0초 이상 · 센서가 읽어 가면(데이터 2건) retain 자동 삭제 → 껐다 켜면 기본(운영) · 지금 수집을 끝내려면 MODE 0 · 대상 MAC 1대",
+  0: "운영: 60초(1분) 이상 · Rev 2 센서 · 체크한 MAC 전체",
+  1: "데이터 수집: 0초 이상 · 센서가 읽어 가면(데이터 2건) retain 자동 삭제 → 껐다 켜면 기본(운영) · 지금 수집을 끝내려면 MODE 0 · 체크한 MAC 전체",
 };
 function syncUltrasonic() {
   const mode = $("ultraMode").value;
@@ -400,12 +431,19 @@ function ultrasonicPayload() {
   return payload;
 }
 
+/** 확인 창·결과 표시용 대상 목록. 이름이 있으면 함께, 10대를 넘으면 줄여서 보인다. */
+function targetText(macs, prefix = "") {
+  const shown = macs.slice(0, 10).map((mac) => `${prefix}${mac}${macNames[mac] ? `(${macNames[mac]})` : ""}`);
+  return shown.join(", ") + (macs.length > 10 ? ` 외 ${macs.length - 10}대` : "");
+}
+
 async function command(action) {
   const macs = commandTargets();
-  if (macs.length !== 1) {
-    alert(macs.length ? "명령은 대상 MAC 1대만 지정하세요." : "체크된 MAC이 없고, 직접 입력한 MAC도 없습니다.");
+  if (!macs.length) {
+    alert("체크된 MAC이 없고, 직접 입력한 MAC도 없습니다.");
     return false;
   }
+  const countText = `${macs.length}대`;
   if (action === "apply") {
     let payload;
     try {
@@ -425,17 +463,18 @@ async function command(action) {
       "작업: 초음파 MODE 설정",
       `모드: MODE ${payload.MODE} (${payload.MODE === 1 ? "데이터 수집" : "운영"})`,
       "전송: MQTT QoS=1 / Retain=True (브로커 저장값 변경)",
-      `대상: ${macs[0]}`, "", "실제 JSON:", JSON.stringify(payload), "", ...warnings, "", "이 명령을 전송할까요?",
+      `대상(${countText}): ${targetText(macs)}`, "", "실제 JSON:", JSON.stringify(payload), "", ...warnings, "",
+      macs.length > 1 ? `${countText}에 차례로 전송할까요?` : "이 명령을 전송할까요?",
     ].join("\n");
     if (!confirm(message)) return false;
   } else if (action === "clear") {
     const message = [
-      "작업: 브로커 retain 삭제", `대상: S/${macs[0]}`, "전송: 빈 메시지, MQTT QoS=1 / Retain=True", "",
+      "작업: 브로커 retain 삭제", `대상(${countText}): ${targetText(macs, "S/")}`, "전송: 빈 메시지, MQTT QoS=1 / Retain=True", "",
       "센서는 retain이 없으면 자체 기본 설정(운영)으로 동작합니다(껐다 켤 때·다음 설정 확인 때).",
       "지금 켜져 있는 센서의 동작은 바로 바뀌지 않습니다.", "", "삭제할까요?",
     ].join("\n");
     if (!confirm(message)) return false;
-  } else if (!confirm(`${macs[0]} 주소로 현재 설정 조회를 보낼까요?`)) {
+  } else if (!confirm(`${targetText(macs)}\n(${countText})에 현재 설정 조회를 보낼까요?`)) {
     return false;
   }
   const buttons = [$("apply"), $("query"), $("clearRetain")];
@@ -454,13 +493,15 @@ async function command(action) {
     buttons.forEach((b) => (b.disabled = false));
   }
   if (!response.ok) {
-    alert(data.detail || "명령 실패");
+    // 여러 대 중 일부만 실패해도 400이 온다(성공한 MAC은 이미 적용됨). MAC별 결과는 수신 로그에 남는다.
+    alert(`${data.detail || "명령 실패"}${macs.length > 1 ? "\n\nMAC별 결과는 아래 수신 로그에서 확인하세요." : ""}`);
     return false;
   }
   const LABELS = { apply: "설정 적용", query: "현재 설정 조회", clear: "retain 삭제" };
   const meta = $("jsonMeta");
-  meta.textContent = `${new Date().toTimeString().slice(0, 8)} ${LABELS[action]} → ${macs[0]}`;
-  meta.title = action === "clear" ? `S/${macs[0]}에 빈 메시지(retain 삭제)` : `보낸 JSON:\n${data.payload || ""}`;
+  const shortTarget = macs.length > 1 ? `${macs[0]} 외 ${macs.length - 1}대` : macs[0];
+  meta.textContent = `${new Date().toTimeString().slice(0, 8)} ${LABELS[action]} → ${shortTarget}`;
+  meta.title = (action === "clear" ? "빈 메시지(retain 삭제)" : `보낸 JSON:\n${data.payload || ""}`) + `\n대상(${countText}): ${macs.join(", ")}`;
   meta.dataset.tone = "ok";
   refreshNameMacs();
   if (data.state) {

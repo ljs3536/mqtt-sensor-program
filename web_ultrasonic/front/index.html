@@ -11,8 +11,8 @@
         document.documentElement.setAttribute("data-theme", theme);
       })();
     </script>
-    <link rel="stylesheet" href="/static/style.css?v=39" />
-    <link rel="stylesheet" href="/static/theme.css?v=16" />
+    <link rel="stylesheet" href="/static/style.css?v=40" />
+    <link rel="stylesheet" href="/static/theme.css?v=17" />
   </head>
   <body>
     <header>
@@ -74,12 +74,15 @@
       </section>
 
       <div class="mon-grid">
-        <!-- 수신 MAC: 들어온 MAC을 칩으로 보여 준다. 체크한 MAC(하나)이 명령 대상이다. -->
+        <!-- 수신 MAC: 들어온 MAC을 칩으로 보여 준다(마지막 배터리·RSSI 포함). 체크한 MAC 전체가 명령 대상이다. -->
         <section class="card mon-macs">
           <div class="mon-title">
             <h2>수신 MAC <small>dvicMacAddr</small></h2>
             <div class="mon-title-tools">
               <span id="macCount" class="stats">0개 선택</span>
+              <button type="button" class="secondary" id="selectAllMacs">
+                전체 선택
+              </button>
               <button type="button" class="secondary" id="clearMacs">
                 선택 해제
               </button>
@@ -87,14 +90,14 @@
           </div>
           <div id="macs" class="macs"></div>
           <p class="hint">
-            MAC을 누르면 그 센서의 스펙트럼을 그리고, 체크한 MAC 1대가 센서 명령
-            대상입니다.
+            MAC을 누르면 그 센서의 스펙트럼을 그리고, 체크한 MAC 전체가 센서 명령
+            대상입니다. 배터리(0~100)·RSSI는 그 MAC이 마지막으로 보낸 값입니다.
           </p>
         </section>
 
         <!--
           센서 명령: 초음파 MODE(수신기 V070 · 패킷 규격 '초음파 신규'). MODE 0 운영(주기 60초 이상) / 1 데이터 수집.
-          MODE 2(시리얼 전용)는 규격상 "서버에서는 나오면 안 됨"이라 두지 않는다. 대상 MAC 1대에만 retain으로 보낸다.
+          MODE 2(시리얼 전용)는 규격상 "서버에서는 나오면 안 됨"이라 두지 않는다. 체크한 MAC 전체에 MAC마다 retain으로 보낸다.
         -->
         <section class="card mon-cmd">
           <div class="mon-title">
@@ -119,7 +122,7 @@
               >주기(s)<input id="ultraPeriod" value="600" inputmode="numeric"
             /></label>
             <p class="field-note ultra-note" id="ultraNote">
-              운영: 60초(1분) 이상 · Rev 2 센서 · 대상 MAC 1대
+              운영: 60초(1분) 이상 · Rev 2 센서 · 체크한 MAC 전체
             </p>
           </div>
           <label class="cmd-target"
@@ -346,6 +349,6 @@
     <script src="/static/graph.js?v=21"></script>
     <script src="/static/theme.js?v=5"></script>
     <script src="/static/ultrasonic-db.js?v=5"></script>
-    <script src="/static/monitor.js?v=35"></script>
+    <script src="/static/monitor.js?v=36"></script>
   </body>
 </html>

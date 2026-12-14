@@ -107,7 +107,7 @@ def main():
             payload = json.loads(line)
 
             location = str(payload['location'] or '').strip()
-            if not _SAFE_LOCATION.match(location) or '..' in location:
+            if not _SAFE_LOCATION.match(location) or '..' in location or location.startswith('.'):
                 raise ValueError('유효하지 않은 location 형식입니다')
             sensor_data = payload['sensorData']
             url = payload['url']

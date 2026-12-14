@@ -24,6 +24,7 @@ from web_ultrasonic.src import core as mon
 from web_ultrasonic.src import ultrasonic_db
 from web_ultrasonic.src.mqtt_util import mqtt_client
 from web_ultrasonic.src.save_csv import CsvWriter
+from web_ultrasonic.src.site_status import battery_percent
 from web_ultrasonic.src.view_pack import _envelope_index, _take
 
 # 센서 명령: S/{MAC}에 QoS 1, retain. 본문은 JSON만(CR 없음, MQTT는 JSON만 보내기로 2026-12-01 결정).
@@ -77,6 +78,27 @@ COLLECT_CONFIRM_PACKETS = 2
 COLLECT_PENDING_KEY = "ultra_collect_pending"
 
 
+# 로그에 보일 때 빼는 키: sensorData는 그래프 데이터(1,292바이트 HEX)라 길고, dvicMacAddr는 줄 맨 앞 MAC과 같다.
+LOG_SKIP_KEYS = ("sensorData", "dvicMacAddr")
+
+
+def packet_fields_text(obj):
+    """그래프 데이터(sensorData)를 뺀 패킷 필드를 받은 순서대로 'key=value' 한 줄로 만든다(수신 로그용).
+
+    센서가 실제로 무엇을 보내는지(batteryRmin, apRssi, seq 등) 그대로 확인하려는 것이라 값을 바꾸지 않는다.
+    긴 값은 40자에서 자른다.
+    """
+    parts = []
+    for key, value in obj.items():
+        if key in LOG_SKIP_KEYS:
+            continue
+        text = json.dumps(value, ensure_ascii=False) if isinstance(value, (dict, list)) else str(value)
+        if len(text) > 40:
+            text = text[:40] + "…"
+        parts.append(f"{key}={text}")
+    return " ".join(parts)
+
+
 def _is_collect_mode(obj):
     """설정 JSON이 초음파 수집(MODE 1)인가. MODE는 숫자·글자 모두 받는다."""
     return str(obj.get("MODE", "")).strip() == "1"
@@ -123,7 +145,7 @@ class MonitorService:
         self.messages = 0
         self.records = {}          # MAC → 최신 스펙트럼 {"x": kHz, "y": M, "received_at"}
         self.devices = []          # 받은 MAC(초음파 + S/ 설정만 받은 MAC)
-        self.device_stats = {}     # MAC → {"count", "last"}
+        self.device_stats = {}     # MAC → {"count", "last", "battery", "battery_pct", "rssi", "ssid"} (마지막 패킷 기준)
         self.latest_device = ""
         self.configs = {}
         # 화면 '현재 retain' 탭(2026-12-03): MAC → {"state": "present"|"deleted", "at": 시각, "how": 어떻게 알았는지}.
@@ -223,10 +245,20 @@ class MonitorService:
         stat = self.device_stats.setdefault(device_id, {"count": 0, "last": ""})
         stat["count"] += 1
         stat["last"] = now.strftime("%m-%d %H:%M:%S")
+        # 수신 MAC 칩에 보일 마지막 배터리·신호 세기. 배터리는 센서 값 0~10을 ×10 한 0~100(센서 현황과 같은 규칙).
+        raw_battery = obj.get("batteryRmin")
+        stat["battery"] = "" if raw_battery is None else str(raw_battery)
+        stat["battery_pct"] = battery_percent(raw_battery)
+        stat["rssi"] = "" if obj.get("apRssi") is None else str(obj.get("apRssi"))
+        stat["ssid"] = "" if obj.get("apSsid") is None else str(obj.get("apSsid"))
         self.latest_device = device_id
         self._save(obj, device_id, sensor_hex, samples, meta, now)
         peak = int(np.argmax(samples))
-        self.log(f"{device_id} ULTRASONIC N={len(samples)} 최대 M {float(samples[peak]):.4g} @ {float(freq[peak]):.1f} kHz")
+        fields = packet_fields_text(obj)
+        self.log(
+            f"{device_id} ULTRASONIC N={len(samples)} 최대 M {float(samples[peak]):.4g} @ {float(freq[peak]):.1f} kHz"
+            + (f" | {fields}" if fields else "")
+        )
         self._collect_packet(device_id)
 
     def _save(self, obj, device, sensor_hex, samples, meta, now):

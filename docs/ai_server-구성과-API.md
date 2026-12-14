@@ -17,7 +17,7 @@ ai_server\.venv\Scripts\python.exe -m uvicorn ai_server.fast_server:app --host 1
 ```
 
 - 둘 다 기본 포트가 8000이라 같은 PC에서 함께 띄우려면 하나는 포트를 바꾼다.
-- Docker는 `ai_server_ultrasonic/Dockerfile`만 있다(`web_ultrasonic/docker-compose.yml`의 `ultra-ai`).
+- Docker는 `ai_server_ultrasonic/Dockerfile`(기본)과 `ai_server_ultrasonic/Dockerfile.release`(Nuitka 컴파일 납품용)가 있다(`web_ultrasonic/docker-compose.yml`의 `ultra-ai`).
 - 코드를 고치면 서버를 다시 켜야 워커에 반영된다.
 
 ## 2. 구조: 워커 풀

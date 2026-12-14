@@ -10,7 +10,8 @@
    정상 = 경과 ≤ 간격 + 30초, 지연 = ≤ 간격×2 + 30초, 그 밖은 미수신.
 2. 이상(alarm): 그 MAC 패킷의 **가장 최근 진단모델 추론**(ai_infer). 점수 ≥ 임계치면 over(이상), 아니면 good(정상).
    추론이 없으면 na(판정 없음). 2026-12-02 진동 통계(SRSS 구간) 판정을 지우고 이것으로 바꿨다.
-3. 배터리(battery): 센서가 보내는 batteryRmin(0~10). 3 이하면 low. 상태(state)와는 따로 표시한다.
+3. 배터리(battery): 센서가 보내는 batteryRmin(0~10)을 ×10 해 0~100으로 보인다(battery_percent). 30 이하면 low.
+   상태(state)와는 따로 표시한다. 받은 값이 없거나 숫자가 아니면 표시하지 않는다(none).
 """
 
 from __future__ import annotations
@@ -27,9 +28,11 @@ SAME_MEASURE_S = 2.0
 MIN_MEASURES = 3
 # 원래 간격의 하한(초). 옛 데이터를 몰아 재송신해 간격이 2~3초로 잡혀도 받자마자 '미수신'이 되지 않게.
 MIN_INTERVAL_S = 60.0
-BATTERY_LOW = 3.0
-# 배터리 표시 고정값(2026-11-25): 센서가 batteryRmin을 늘 0으로 보낸다(펌웨어 반영 전). None으로 바꾸면 받은 값을 보인다.
-BATTERY_DISPLAY_FIXED = 10.0
+# 배터리: 센서 batteryRmin은 0~10. 화면은 최대 100으로 보이므로 ×10 한다.
+BATTERY_SCALE = 10.0
+BATTERY_MAX = 100
+# 부족 기준(표시값 0~100 기준). 원본 3 = 표시 30.
+BATTERY_LOW = 30
 
 LINK_TEXT = {
     "ok": "정상 수신",
@@ -150,13 +153,28 @@ def link_state(row, receiver_on, now):
     return "lost", age, interval, source
 
 
-def battery_state(row):
-    """(배터리 값 또는 None, 'low' | 'ok' | 'none')."""
-    if BATTERY_DISPLAY_FIXED is not None and str(row.get("last_battery") or "").strip() != "":
-        return float(BATTERY_DISPLAY_FIXED), "ok"
+def battery_percent(raw):
+    """센서 batteryRmin(0~10) → 화면 표시값(0~100 정수). 비었거나 숫자가 아니면 None.
+
+    범위를 벗어난 값은 0~100으로 자른다(펌웨어가 잘못 보낸 값으로 막대가 넘치지 않게).
+    수신 모니터 MAC 칩과 센서 현황이 같은 함수를 쓴다.
+    """
+    text = str(raw if raw is not None else "").strip()
+    if not text:
+        return None
     try:
-        value = float(str(row.get("last_battery") or "").strip())
+        value = float(text)
     except ValueError:
+        return None
+    if value != value or value in (float("inf"), float("-inf")):
+        return None
+    return int(round(max(0.0, min(float(BATTERY_MAX), value * BATTERY_SCALE))))
+
+
+def battery_state(row):
+    """(표시값 0~100 또는 None, 'low' | 'ok' | 'none'). 표시값 30 이하면 low."""
+    value = battery_percent(row.get("last_battery"))
+    if value is None:
         return None, "none"
     return value, ("low" if value <= BATTERY_LOW else "ok")
 
@@ -222,5 +240,6 @@ def build_status(rows, receiver, now=None):
             "late_factor": LINK_LATE_FACTOR,
             "grace_s": LINK_GRACE_S,
             "battery_low": BATTERY_LOW,
+            "battery_max": BATTERY_MAX,
         },
     }

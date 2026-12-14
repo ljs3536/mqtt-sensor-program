@@ -164,6 +164,7 @@ docker compose up -d --force-recreate
 
 ```bat
 python docker\make_bundle_ultrasonic.py              :: 두 이미지 빌드 + 저장
+python docker\make_bundle_ultrasonic.py --release    :: 납품용(AI 서버를 Nuitka Dockerfile.release로 빌드)
 python docker\make_bundle_ultrasonic.py --web-only   :: 웹만 바뀌었을 때(AI 이미지는 있는 것 사용)
 ```
 
@@ -178,7 +179,7 @@ docker compose up -d --force-recreate
 
 | 항목      | 내용                                                                                                                                     |
 | --------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| 파일      | `web_ultrasonic/Dockerfile`, `ai_server_ultrasonic/Dockerfile`(각각 옆의 `Dockerfile.dockerignore`), `web_ultrasonic/docker-compose.yml` |
+| 파일      | `web_ultrasonic/Dockerfile`, `ai_server_ultrasonic/Dockerfile`(개발) · `Dockerfile.release`(Nuitka 납품용, 각각 옆의 `.dockerignore`), `web_ultrasonic/docker-compose.yml` |
 | 데이터    | 서버의 `./sensor_web_ultrasonic/` 한 폴더: DB, `site_files/`, `data_csv_web/`, `models/`                                                 |
 | 모델 폴더 | 웹 `/data/models`와 AI `/data/models`가 같은 서버 폴더(`./sensor_web_ultrasonic/models`)다. 웹이 요청에 이 경로를 넣어 보낸다            |
 | 기본 모델 | 웹 이미지에 담겨 있다. `models/`에 없을 때만 첫 실행에 복사한다(덮어쓰지 않음)                                                           |

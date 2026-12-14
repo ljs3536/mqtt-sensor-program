@@ -7,6 +7,9 @@ from web_ultrasonic.src.runtime import monitor
 
 router = APIRouter()
 
+# 한 번에 명령을 보낼 수 있는 MAC 수. MAC마다 PUBACK을 최대 10초 기다리므로 브로커가 느릴 때 요청이 너무 길어지지 않게 막는다.
+MAX_COMMAND_MACS = 100
+
 
 @router.post("/api/monitor/connect")
 def monitor_connect(body: dict):
@@ -70,22 +73,38 @@ def monitor_state(device: str = ""):
 def monitor_command(body: dict):
     """초음파 명령. def라 스레드 풀에서 돈다(PUBACK을 최대 10초 기다린다).
 
-    - action "apply": 초음파 MODE 명령(수신기 V070 _send_ultrasonic_retain). 대상 MAC 1대만, QoS 1·retain.
+    대상은 "macs" 목록(체크한 MAC 전체, 중복은 한 번만). MAC마다 차례로 보내고, 일부가 실패해도 나머지는 보낸 뒤
+    실패 목록을 400으로 알린다(성공한 MAC은 이미 적용됨, 로그에 MAC별 결과가 남는다).
+
+    - action "apply": 초음파 MODE 명령(수신기 V070 _send_ultrasonic_retain). QoS 1·retain, MAC마다 PUBACK을 기다린다.
       값은 ultra_mode(0 운영 / 1 데이터 수집), ultra_commpath(MODE 1), ultra_period. MODE 2는 서버에서 보내지 않는다.
-    - action "query": 현재 설정 조회 {"CONFIG":"?"}(retain 아님, MAC 1대).
+    - action "query": 현재 설정 조회 {"CONFIG":"?"}(retain 아님).
     - action "clear": 브로커 retain 삭제(빈 메시지). 수집(MODE 1) retain은 센서 데이터 2건을 받으면 서버가 자동으로 지운다
       (monitor_service COLLECT_*). 이 버튼은 바로 지울 때 쓴다.
     """
     action = str(body.get("action") or "")
-    macs = [str(item).strip() for item in body.get("macs") or [] if str(item).strip()]
+    macs = list(dict.fromkeys(str(item).strip() for item in body.get("macs") or [] if str(item).strip()))
     try:
-        if len(macs) != 1:
-            raise ValueError("명령은 대상 MAC 1대만 지정하세요")
+        if not macs:
+            raise ValueError("명령을 보낼 MAC을 체크하거나 직접 입력하세요")
+        if len(macs) > MAX_COMMAND_MACS:
+            raise ValueError(f"명령은 한 번에 {MAX_COMMAND_MACS}대까지 보낼 수 있습니다")
         if action == "query":
             payload = monitor.publish_config(macs, {"CONFIG": "?"}, "현재 설정 조회", retain=False)
         elif action == "clear":
             # 브로커 retain 삭제(빈 메시지, QoS 1·retain). 센서는 retain이 없으면 기본 설정(운영)으로 돈다.
-            payload = monitor.clear_retain(macs[0], "retain 삭제(수동)")
+            failures = []
+            for mac in macs:
+                try:
+                    monitor.clear_retain(mac, "retain 삭제(수동)")
+                except Exception as exc:
+                    failures.append(f"{mac}({exc})")
+                    monitor.log(f"retain 삭제(수동) S/{mac} 실패: {exc}")
+            if failures:
+                raise RuntimeError(
+                    f"retain 삭제 일부/전체 실패: 성공 {len(macs) - len(failures)}/{len(macs)}, 실패 {', '.join(failures)}"
+                )
+            payload = ""
         elif action == "apply":
             config = ultrasonic_config(body.get("ultra_mode"), body.get("ultra_commpath"), body.get("ultra_period"))
             payload = monitor.publish_config(macs, config, f"초음파 MODE {config['MODE']}")

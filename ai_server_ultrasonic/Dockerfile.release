@@ -4,7 +4,8 @@
 #
 # 빌드 기준 폴더: 저장소 루트(sensor-program)
 #
-# docker build -f ai_server_ultrasonic/Dockerfile.release -t sensor-ultra-ai:1.1-release .
+# docker build -f ai_server_ultrasonic/Dockerfile.release -t sensor-ultra-ai:latest .
+# (묶음 빌드: python docker/make_bundle_ultrasonic.py --release)
 #
 # POST /infer  : 추론
 # POST /update : 학습
@@ -55,8 +56,8 @@ RUN apt-get update \
         ccache \
     && rm -rf /var/lib/apt/lists/*
 
-# Nuitka 설치
-RUN pip install --no-cache-dir nuitka
+# Nuitka 설치 (--mode=package 지원 2.x 대역으로 고정해 메이저 업그레이드 변동을 막는다)
+RUN pip install --no-cache-dir "nuitka>=2.6,<3"
 
 WORKDIR /build
 
@@ -66,9 +67,10 @@ COPY ai_server_ultrasonic ./ai_server_ultrasonic
 # 컴파일 결과물 저장 폴더
 RUN mkdir -p /output
 
-# AI 서버 Python 패키지 전체 컴파일
+# AI 서버 Python 패키지 전체 컴파일 (동적 워커 모듈 포함 보장)
 RUN python -m nuitka \
     --mode=package \
+    --include-package=ai_server_ultrasonic \
     --jobs=2 \
     --no-pyi-file \
     --output-dir=/output \
@@ -86,6 +88,9 @@ WORKDIR /app
 # 원본 소스는 복사하지 않고
 # Nuitka 컴파일 결과물(.so)만 복사한다.
 COPY --from=builder /output/ai_server_ultrasonic*.so /app/
+
+# 빌드 시점에 .so 안의 핵심 서브모듈(추론·학습·서버) 포함 여부를 즉시 검증한다.
+RUN python -c "import importlib.util, ai_server_ultrasonic.test_ultrasonic_SSAD_OW_ProtoNet, ai_server_ultrasonic.update_UltraSonic_SSAD_OW_ProtoNet; assert importlib.util.find_spec('ai_server_ultrasonic.fast_server') is not None"
 
 # 모델 폴더
 # 웹과 동일한 서버 폴더를 Bind Mount 한다.

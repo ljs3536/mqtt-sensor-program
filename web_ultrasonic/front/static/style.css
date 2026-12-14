@@ -325,7 +325,22 @@ pre.short { height: 72px; }
   margin: 0 0 8px;
   overflow: auto;
 }
-.mon-macs .mac-chip { min-width: 0; }
+.mon-macs .mac-chip { min-width: 0; flex-wrap: wrap; row-gap: 4px; }
+/* 마지막 배터리(0~100)·RSSI 배지. 이름 배지 옆, 작은 회색 칸. 배터리 30 이하는 빨간 글자. */
+.mac-meta {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid #d5e0ea;
+  background: #ffffff;
+  color: #3d5468;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.mac-battery.low { color: #c62828; border-color: #e7a9a9; background: #fdf0f0; }
 .mon-macs .mac-chip .mac-time { margin-left: auto; }
 .mon-macs .mac-chip input { flex: none; }
 .mon-macs .macs:empty::before {
