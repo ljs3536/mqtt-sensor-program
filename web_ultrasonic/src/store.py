@@ -88,7 +88,9 @@ class Store(SiteMixin):
                 last_sensor TEXT NOT NULL DEFAULT '',
                 last_at TEXT NOT NULL DEFAULT '',
                 last_rssi TEXT NOT NULL DEFAULT '',
-                last_ssid TEXT NOT NULL DEFAULT ''
+                last_ssid TEXT NOT NULL DEFAULT '',
+                last_rev TEXT NOT NULL DEFAULT '',
+                last_auto_infer_id INTEGER
             );
             CREATE TABLE IF NOT EXISTS packet (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -257,7 +259,12 @@ class Store(SiteMixin):
             # 마지막 패킷의 AP 신호 세기(apRssi)·AP 이름(apSsid). 센서 현황 상세에 보인다.
             ("device", "last_rssi", "TEXT NOT NULL DEFAULT ''"),
             ("device", "last_ssid", "TEXT NOT NULL DEFAULT ''"),
+            # 마지막 패킷의 Rev(원본 그대로). 센서 현황 상세에 세 자리(2 → 002)로 보인다(site_status.rev_text).
+            ("device", "last_rev", "TEXT NOT NULL DEFAULT ''"),
             ("ai_infer", "source", "TEXT NOT NULL DEFAULT 'auto'"),
+            # 그 MAC의 마지막 실시간(auto) 추론 ai_infer.id. 센서 현황이 패킷 전체를 훑지 않고 바로 찾는 캐시.
+            # 처음 더할 때 ai_infer.source로 채우므로 반드시 그 열 뒤에 둔다.
+            ("device", "last_auto_infer_id", "INTEGER"),
             ("ai_model", "train_scores", "TEXT NOT NULL DEFAULT ''"),
             ("ai_model", "train_seconds", "REAL"),
             ("ai_model", "train_estimate", "REAL"),
@@ -269,6 +276,13 @@ class Store(SiteMixin):
             columns = {row["name"] for row in self._conn.execute(f"PRAGMA table_info({table})")}
             if name not in columns:
                 self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+                if (table, name) == ("device", "last_auto_infer_id"):
+                    # 열을 처음 더한 기존 DB는 지금까지의 추론 기록으로 한 번 채운다(이후로는 추론 저장 때 갱신).
+                    self._conn.execute(
+                        """UPDATE device SET last_auto_infer_id = (
+                               SELECT MAX(ai.id) FROM ai_infer ai JOIN packet p ON p.id = ai.packet_id
+                               WHERE p.mac = device.mac AND ai.source = 'auto')"""
+                    )
         # 기존 DB의 packet.decoded_samples(NOT NULL, 쓰지 않음)가 남아 있으면 새 줄에 빈 글자를 넣는다(save_packet).
         columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(packet)")}
         self._packet_has_decoded = "decoded_samples" in columns
@@ -283,10 +297,6 @@ class Store(SiteMixin):
         path = Path(self.path).parent / "models"
         path.mkdir(parents=True, exist_ok=True)
         return path
-
-    def close(self):
-        """DB 연결을 닫는다."""
-        self._conn.close()
 
     # ---------------- 장치 ----------------
     def display_names(self):
@@ -457,12 +467,19 @@ class Store(SiteMixin):
         mac = str(item.get("device") or "UNKNOWN").strip() or "UNKNOWN"
         received = _iso(item.get("received_at"))
         meta = item.get("meta") or {}
+
+        def text(key):
+            # 숫자 0도 값이다. `str(v or "")`로 쓰면 batteryRmin 0(방전)·seq 0·tick 0이 빈 글자가 되어
+            # 센서 현황에서 배터리가 '정보 없음'으로 보이고 낮음 경고도 뜨지 않는다. 없을 때(None)만 빈 글자.
+            value = item.get(key)
+            return "" if value is None else str(value).strip()
+
         names = ["mac", "received_at", "gw_mac", "sensor_type", "axis", "seq", "tick", "battery",
                  "sample_rate", "sample_count", "payload_bytes", "sensor_data_hex",
                  "min_khz", "interval_hz", "freq_start_khz", "freq_end_khz", "set_key", "set_no"]
         values = [
-            mac, received, str(item.get("gw") or ""), "ULTRASONIC", "H", str(item.get("seq") or ""),
-            str(item.get("tick") or ""), str(item.get("battery") or ""), None, 320,
+            mac, received, text("gw"), "ULTRASONIC", "H", text("seq"),
+            text("tick"), text("battery"), None, 320,
             _int(item.get("payload_bytes")), str(item.get("sensor_data") or ""),
             _float(meta.get("minKhz")), _float(meta.get("intervalHz")),
             _float(meta.get("freq_start_khz")), _float(meta.get("freq_end_khz")),
@@ -475,15 +492,15 @@ class Store(SiteMixin):
             conn.execute(
                 """
                 INSERT INTO device(mac, created_at, updated_at, last_gw, last_battery, last_sensor, last_at,
-                                   last_rssi, last_ssid)
-                VALUES (?, ?, ?, ?, ?, 'ULTRASONIC', ?, ?, ?)
+                                   last_rssi, last_ssid, last_rev)
+                VALUES (?, ?, ?, ?, ?, 'ULTRASONIC', ?, ?, ?, ?)
                 ON CONFLICT(mac) DO UPDATE SET
                     updated_at=excluded.updated_at, last_gw=excluded.last_gw, last_battery=excluded.last_battery,
                     last_sensor=excluded.last_sensor, last_at=excluded.last_at,
-                    last_rssi=excluded.last_rssi, last_ssid=excluded.last_ssid
+                    last_rssi=excluded.last_rssi, last_ssid=excluded.last_ssid, last_rev=excluded.last_rev
                 """,
-                (mac, received, received, str(item.get("gw") or ""), str(item.get("battery") or ""), received,
-                 str(item.get("ap_rssi") or ""), str(item.get("ap_ssid") or "")),
+                (mac, received, received, text("gw"), text("battery"), received,
+                 text("ap_rssi"), text("ap_ssid"), text("rev")),
             )
             cursor = conn.execute(
                 f"INSERT INTO packet({', '.join(names)}) VALUES ({', '.join('?' for _ in names)})", values

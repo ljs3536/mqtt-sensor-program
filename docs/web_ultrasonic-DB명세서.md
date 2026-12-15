@@ -99,6 +99,8 @@ erDiagram
 | `last_at` | `TEXT` | `NOT NULL DEFAULT ''` | 마지막 수신 시각 |
 | `last_rssi` | `TEXT` | `NOT NULL DEFAULT ''` | 마지막 AP 신호 세기(`apRssi` 원본 그대로). 기존 DB는 시작할 때 열을 더한다 |
 | `last_ssid` | `TEXT` | `NOT NULL DEFAULT ''` | 마지막 AP 이름(`apSsid` 원본 그대로). 기존 DB는 시작할 때 열을 더한다 |
+| `last_rev` | `TEXT` | `NOT NULL DEFAULT ''` | 마지막 펌웨어 Rev(`Rev` 원본 그대로). 화면은 세 자리로 보인다(2 → `002`). 기존 DB는 시작할 때 열을 더한다 |
+| `last_auto_infer_id` | `INTEGER` | `NULL` 허용 | 이 MAC의 마지막 실시간(`auto`) 추론 `ai_infer.id`. 센서 현황이 마지막 판정을 바로 찾는 캐시다. 자동 추론을 저장할 때 더 큰 id로만 바꾼다. 수동(`manual`) 추론은 바꾸지 않는다. 기존 DB는 시작할 때 열을 더하고 지금까지의 추론 기록으로 한 번 채운다 |
 
 **목록에 나오는 조건과 자동 추론 조건은 다르다**
 
@@ -203,6 +205,7 @@ erDiagram
 **삭제(학습 모델만):** 한 번에 다음을 함께 지운다.
 - 이 모델을 쓰던 `device.active_model_id` → `NULL`(기본 모델로 돌아감)
 - `ai_infer`, `ai_model_packet`의 이 모델 행
+- 지운 추론을 마지막 판정으로 가리키던 `device.last_auto_infer_id` → 남은 실시간 추론 중 가장 최근 것(없으면 `NULL` = 판정 없음)
 - `ai_model` 행
 - 모델 파일 2개
 

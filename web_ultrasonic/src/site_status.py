@@ -171,6 +171,24 @@ def battery_percent(raw):
     return int(round(max(0.0, min(float(BATTERY_MAX), value * BATTERY_SCALE))))
 
 
+def rev_text(raw):
+    """센서 Rev를 화면용 세 자리 글자로(2 → '002', 15 → '015'). 하드웨어 담당자 요청 표기.
+
+    0 이상의 정수("2", "2.0" 포함)만 세 자리로 채운다. 999보다 크면 자르지 않고 그대로, 정수가 아니면 받은 글자 그대로,
+    값이 없으면 ""(화면은 '-').
+    """
+    text = str(raw if raw is not None else "").strip()
+    if not text:
+        return ""
+    try:
+        value = float(text)
+    except ValueError:
+        return text
+    if value != value or value < 0 or value != int(value):
+        return text
+    return f"{int(value):03d}"
+
+
 def battery_state(row):
     """(표시값 0~100 또는 None, 'low' | 'ok' | 'none'). 표시값 30 이하면 low."""
     value = battery_percent(row.get("last_battery"))
@@ -212,6 +230,8 @@ def build_status(rows, receiver, now=None):
             # 마지막 패킷의 AP 신호 세기(apRssi, 보통 dBm 음수)와 AP 이름(apSsid). 받은 그대로, 없으면 "".
             "rssi": row.get("last_rssi") or "",
             "ssid": row.get("last_ssid") or "",
+            "rev": rev_text(row.get("last_rev")),
+            "rev_raw": row.get("last_rev") or "",
             "link": link,
             "link_text": LINK_TEXT[link],
             "link_group": LINK_GROUP[link],

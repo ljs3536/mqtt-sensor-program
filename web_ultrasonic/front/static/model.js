@@ -1045,7 +1045,9 @@ async function loadStatus() {
   try {
     const data = await getJson("/api/model/status");
     chip.dataset.ok = data.ai.ok ? "1" : "0";
-    chip.textContent = data.ai.ok ? "AI 서버 연결됨" : "AI 서버 연결 안 됨";
+    chip.textContent = data.ai.ok ? "AI 서버 연결됨"
+      // /health가 응답했지만 워커가 죽은 경우(workers 있음)는 연결 문제가 아니라 워커 이상으로 알린다.
+      : (data.ai.workers ? "AI 서버 워커 이상" : "AI 서버 연결 안 됨");
     chip.title = data.ai.ok ? `${data.ai.url} · 모델 폴더 ${data.ai.model_dir}` : `${data.ai.url}: ${data.ai.error || ""}`;
     const d = data.defaults || {};
     if (d.lr != null) $("learningRate").value = d.lr;

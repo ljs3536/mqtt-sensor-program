@@ -441,6 +441,8 @@ class SiteMixin:
         - sensor_config: 마지막 설정 JSON(SENSING_PERIOD로 원래 간격, 웹이 보낸 것 + 브로커 retain)
         - ai_infer: 그 MAC 패킷의 **가장 최근 추론 한 줄**(점수·임계치·이상 여부·모델 이름·시각).
           예전 진동 통계(measurement SRSS) 판정 자리를 대신한다. 추론이 없으면 판정 없음.
+          device.last_auto_infer_id(자동 추론을 저장할 때 함께 갱신)로 바로 찾는다. 예전처럼 그 MAC의 패킷 전체를
+          훑으면 패킷 수에 비례해 느려지고(30만 건에 약 0.5초), 그동안 DB 잠금을 잡아 MQTT 수신 저장이 기다렸다.
         - packet: 최근 패킷 120개의 수신 시각(연결 판정용 수신 간격).
 
         이름(display_name)이 없거나 '표시'를 끈 MAC, 진동만 받았던 MAC(예전 DB)은 넣지 않는다.
@@ -448,16 +450,13 @@ class SiteMixin:
         with self.lock:
             devices = self._conn.execute(
                 """
-                SELECT d.mac, d.display_name, d.last_at, d.last_sensor, d.last_battery, d.last_rssi, d.last_ssid,
+                SELECT d.mac, d.display_name, d.last_at, d.last_sensor, d.last_battery, d.last_rssi, d.last_ssid, d.last_rev,
                        c.payload AS config, c.updated_at AS config_at, c.action AS config_action,
                        i.score AS ai_score, i.threshold AS ai_threshold, i.anomaly AS ai_anomaly,
                        i.created_at AS ai_at, p.received_at AS ai_packet_at, m.name AS ai_model
                 FROM device d
                 LEFT JOIN sensor_config c ON c.mac=d.mac
-                LEFT JOIN ai_infer i ON i.id = (
-                    SELECT ai.id FROM ai_infer ai JOIN packet pp ON pp.id = ai.packet_id
-                    WHERE pp.mac = d.mac AND ai.source = 'auto' ORDER BY ai.id DESC LIMIT 1
-                )
+                LEFT JOIN ai_infer i ON i.id = d.last_auto_infer_id
                 LEFT JOIN packet p ON p.id = i.packet_id
                 LEFT JOIN ai_model m ON m.id = i.model_id
                 WHERE d.mac IS NOT NULL AND d.mac<>'' AND TRIM(d.display_name)<>'' AND d.visible=1

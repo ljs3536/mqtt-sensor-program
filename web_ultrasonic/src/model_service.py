@@ -141,6 +141,15 @@ def _post_ai(path, body, timeout, ai_url=None):
     return result
 
 
+def _worker_counts(info):
+    """/health 응답의 워커 수를 '살아 있음/전체' 글자로. 형식이 다르면 None."""
+    try:
+        return {key: f"{int(info[f'{key}_workers']['alive'])}/{int(info[f'{key}_workers']['total'])}"
+                for key in ("infer", "train")}
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 class ModelService:
     """진단모델 조회·학습·추론·기본 모델(default)·실시간 자동 추론 워커."""
 
@@ -289,14 +298,28 @@ class ModelService:
 
     # ---------------- AI 서버 / 실시간 자동 추론 설정 ----------------
     def ai_status(self):
-        """AI 서버가 떠 있는지(OpenAPI 문서가 열리는지)만 본다."""
+        """AI 서버 상태. /health로 추론·학습 워커가 살아 있는지까지 본다.
+
+        /openapi.json은 서버 프로세스만 떠 있으면 열려서, 워커가 모두 죽어 추론·학습이 안 되는데도 '정상'으로 보였다.
+        /health는 워커 풀 중 하나라도 살아 있는 워커가 0이면 503과 워커 수를 돌려준다.
+        """
+        base = {"url": self.ai_url, "model_dir": str(self.model_dir)}
         try:
-            with urllib.request.urlopen(self.ai_url.rstrip("/") + "/openapi.json", timeout=3) as response:
-                ok = response.status == 200
+            with urllib.request.urlopen(self.ai_url.rstrip("/") + "/health", timeout=3) as response:
+                info = json.loads(response.read().decode("utf-8") or "{}")
+            return dict(base, ok=bool(info.get("ok", True)), workers=_worker_counts(info))
+        except urllib.error.HTTPError as exc:
+            try:
+                detail = json.loads(exc.read().decode("utf-8") or "{}").get("detail") or {}
+            except Exception:
+                detail = {}
+            workers = _worker_counts(detail) if isinstance(detail, dict) else None
+            text = f"AI 서버 워커 이상(HTTP {exc.code})"
+            if workers:
+                text += f": 추론 {workers['infer']}, 학습 {workers['train']}"
+            return dict(base, ok=False, workers=workers, error=text)
         except Exception as exc:
-            return {"ok": False, "url": self.ai_url, "model_dir": str(self.model_dir),
-                    "error": str(getattr(exc, "reason", exc))}
-        return {"ok": ok, "url": self.ai_url, "model_dir": str(self.model_dir)}
+            return dict(base, ok=False, error=str(getattr(exc, "reason", exc)))
 
     def auto_infer_config(self):
         """실시간 자동 추론 전역 ON/OFF (기본 켜짐)."""
@@ -1002,7 +1025,20 @@ class ModelService:
         with self.store.transaction():
             # 이 모델을 실시간 적용 중이던 센서는 기본 모델(NULL)로 되돌린다.
             self.store._conn.execute("UPDATE device SET active_model_id = NULL WHERE active_model_id = ?", (model["id"],))
+            # 지울 추론 기록을 마지막 추론으로 가리키던 센서는, 남은 실시간 추론 중 가장 최근 것으로 다시 맞춘다
+            # (예: 전용 모델을 지우면 그전에 기본 모델로 한 판정이 다시 보인다. 남은 것이 없으면 NULL = 판정 없음).
+            stale = [r["mac"] for r in self.store._conn.execute(
+                """SELECT d.mac FROM device d JOIN ai_infer i ON i.id = d.last_auto_infer_id
+                   WHERE i.model_id = ?""", (model["id"],)).fetchall()]
             self.store._conn.execute("DELETE FROM ai_infer WHERE model_id = ?", (model["id"],))
+            for stale_mac in stale:
+                self.store._conn.execute(
+                    """UPDATE device SET last_auto_infer_id = (
+                           SELECT MAX(ai.id) FROM ai_infer ai JOIN packet p ON p.id = ai.packet_id
+                           WHERE p.mac = ? AND ai.source = 'auto')
+                       WHERE mac = ?""",
+                    (stale_mac, stale_mac),
+                )
             self.store._conn.execute("DELETE FROM ai_model_packet WHERE model_id = ?", (model["id"],))
             self.store._conn.execute("DELETE FROM ai_model WHERE id = ?", (model["id"],))
         self._remove_files(model.get("file_key"))
@@ -1041,6 +1077,13 @@ class ModelService:
                     "INSERT INTO ai_infer(packet_id, model_id, source, score, threshold, anomaly, created_at) VALUES (?,?,?,?,?,?,?)",
                     (row["id"], model["id"], source, score, threshold, anomaly, _now()),
                 )
+                if source == "auto":
+                    # 센서 현황이 바로 찾도록 그 MAC의 마지막 실시간 추론 id를 함께 남긴다(더 큰 id로만 바꾼다).
+                    self.store._conn.execute(
+                        """UPDATE device SET last_auto_infer_id = ?
+                           WHERE mac = ? AND (last_auto_infer_id IS NULL OR last_auto_infer_id < ?)""",
+                        (cursor.lastrowid, row["mac"], cursor.lastrowid),
+                    )
         except sqlite3.IntegrityError:
             raise ValueError("모델 또는 패킷이 삭제되어 추론 결과를 저장할 수 없습니다") from None
         return {"id": int(cursor.lastrowid), "packet_id": row["id"], "received_at": row["received_at"],

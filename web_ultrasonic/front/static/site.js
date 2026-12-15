@@ -616,6 +616,7 @@
         <dt>배터리</dt><dd>${batteryHtml(s, true) || "-"}${s.battery_state === "low" ? ' <b class="battery-warn">부족</b>' : ""}</dd>
         <dt>RSSI</dt><dd title="마지막 패킷의 apRssi(센서가 보낸 값 그대로)">${s.rssi !== "" && s.rssi != null ? esc(s.rssi) : "-"}</dd>
         <dt>AP</dt><dd title="마지막 패킷의 apSsid(센서가 붙은 AP 이름)">${s.ssid ? esc(s.ssid) : "-"}</dd>
+        <dt>Rev</dt><dd title="마지막 패킷의 Rev(세 자리 표기, 센서 값 ${esc(s.rev_raw || "-")})">${s.rev ? esc(s.rev) : "-"}</dd>
       </dl>
       <details class="card-more"${moreOpen ? " open" : ""}>
         <summary>자세히</summary>

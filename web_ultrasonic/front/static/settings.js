@@ -27,7 +27,9 @@ async function loadAutoInferStatus() {
   if (autoInferEnabled) autoInferEnabled.checked = auto.enabled !== false;
   if (settingsAiChip) {
     settingsAiChip.dataset.ok = ai.ok ? "1" : "0";
-    settingsAiChip.textContent = ai.ok ? "AI 서버 연결됨" : "AI 서버 연결 안 됨";
+    settingsAiChip.textContent = ai.ok ? "AI 서버 연결됨"
+      // /health가 응답했지만 워커가 죽은 경우(workers 있음)는 연결 문제가 아니라 워커 이상으로 알린다.
+      : (ai.workers ? "AI 서버 워커 이상" : "AI 서버 연결 안 됨");
     settingsAiChip.title = ai.ok ? `${ai.url} · 모델 폴더 ${ai.model_dir || ""}` : `${ai.url}: ${ai.error || ""}`;
   }
   if (defaultModelChip) {
