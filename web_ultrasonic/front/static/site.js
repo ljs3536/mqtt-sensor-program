@@ -162,9 +162,22 @@
     paintPlan();
   }
 
+  // 상태 조회는 한 번에 하나만. 서버가 15초 넘게 늦으면 요청이 겹쳐 쌓이지 않도록 진행 중이면 건너뛰고,
+  // 10초 안에 응답이 없으면 끊는다(다음 주기에 다시 읽는다).
+  const STATUS_TIMEOUT_MS = 10000;
+  let statusLoading = false;
+  let statusAgain = false;  // 진행 중에 다시 읽어 달라는 요청(편집 저장 뒤 등)이 오면 끝난 뒤 한 번 더 읽는다
+
   async function loadStatus() {
+    if (statusLoading) {
+      statusAgain = true;
+      return;
+    }
+    statusLoading = true;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), STATUS_TIMEOUT_MS);
     try {
-      const response = await fetch("/api/site/status");
+      const response = await fetch("/api/site/status", { signal: controller.signal, cache: "no-store" });
       const data = await readJson(response);
       if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
       status = data;
@@ -172,6 +185,13 @@
     } catch (error) {
       if ($("refreshText")) $("refreshText").textContent = "상태를 읽지 못했습니다";
       return;
+    } finally {
+      clearTimeout(timeout);
+      statusLoading = false;
+      if (statusAgain) {
+        statusAgain = false;
+        setTimeout(loadStatus, 0);
+      }
     }
     paintSummary();
     paintTabs();

@@ -280,8 +280,9 @@ class Store(SiteMixin):
                     # 열을 처음 더한 기존 DB는 지금까지의 추론 기록으로 한 번 채운다(이후로는 추론 저장 때 갱신).
                     self._conn.execute(
                         """UPDATE device SET last_auto_infer_id = (
-                               SELECT MAX(ai.id) FROM ai_infer ai JOIN packet p ON p.id = ai.packet_id
-                               WHERE p.mac = device.mac AND ai.source = 'auto')"""
+                               SELECT ai.id FROM ai_infer ai JOIN packet p ON p.id = ai.packet_id
+                               WHERE p.mac = device.mac AND ai.source = 'auto'
+                               ORDER BY ai.packet_id DESC, ai.id DESC LIMIT 1)"""
                     )
         # 기존 DB의 packet.decoded_samples(NOT NULL, 쓰지 않음)가 남아 있으면 새 줄에 빈 글자를 넣는다(save_packet).
         columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(packet)")}

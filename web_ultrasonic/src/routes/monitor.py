@@ -7,7 +7,7 @@ from web_ultrasonic.src.runtime import monitor
 
 router = APIRouter()
 
-# 한 번에 명령을 보낼 수 있는 MAC 수. MAC마다 PUBACK을 최대 10초 기다리므로 브로커가 느릴 때 요청이 너무 길어지지 않게 막는다.
+# 한 번에 명령을 보낼 수 있는 MAC 수(실수로 너무 많은 센서에 보내지 않게). PUBACK은 함께 기다리므로 요청 시간은 대수와 상관없이 최대 15초.
 MAX_COMMAND_MACS = 100
 
 
@@ -63,18 +63,27 @@ def monitor_clear_logs():
     return {"ok": True}
 
 
+@router.post("/api/monitor/devices/clear")
+def monitor_clear_devices():
+    """수신 MAC 목록·최신 그래프·수신 개수를 비운다. DB·브로커 retain은 그대로다."""
+    return {"ok": True, "cleared": monitor.clear_devices()}
+
+
 @router.get("/api/monitor/state")
-def monitor_state(device: str = ""):
-    """지금 수신 상태와 고른(없으면 최근) MAC의 최신 스펙트럼(FFT 크기 M + 추정 dB SPL)."""
-    return monitor.state(device)
+def monitor_state(device: str = "", log_seq: int | None = None, have: str = ""):
+    """지금 수신 상태와 고른(없으면 최근) MAC의 최신 스펙트럼(FFT 크기 M + 추정 dB SPL).
+
+    log_seq·have는 화면이 마지막으로 받은 로그 번호·그래프 열쇠다. 같으면 로그·그래프를 생략한다(MonitorService.state).
+    """
+    return monitor.state(device, log_seq=log_seq, have=have)
 
 
 @router.post("/api/monitor/command")
 def monitor_command(body: dict):
-    """초음파 명령. def라 스레드 풀에서 돈다(PUBACK을 최대 10초 기다린다).
+    """초음파 명령. def라 스레드 풀에서 돈다(PUBACK을 기다린다).
 
-    대상은 "macs" 목록(체크한 MAC 전체, 중복은 한 번만). MAC마다 차례로 보내고, 일부가 실패해도 나머지는 보낸 뒤
-    실패 목록을 400으로 알린다(성공한 MAC은 이미 적용됨, 로그에 MAC별 결과가 남는다).
+    대상은 "macs" 목록(체크한 MAC 전체, 중복은 한 번만). 모든 MAC에 먼저 보내고 PUBACK을 함께 기다린다(전체 15초 안).
+    일부가 실패해도 나머지는 보낸 뒤 실패 목록을 400으로 알린다(성공한 MAC은 이미 적용됨, 로그에 MAC별 결과가 남는다).
 
     - action "apply": 초음파 MODE 명령(수신기 V070 _send_ultrasonic_retain). QoS 1·retain, MAC마다 PUBACK을 기다린다.
       값은 ultra_mode(0 운영 / 1 데이터 수집), ultra_commpath(MODE 1), ultra_period. MODE 2는 서버에서 보내지 않는다.
@@ -93,13 +102,8 @@ def monitor_command(body: dict):
             payload = monitor.publish_config(macs, {"CONFIG": "?"}, "현재 설정 조회", retain=False)
         elif action == "clear":
             # 브로커 retain 삭제(빈 메시지, QoS 1·retain). 센서는 retain이 없으면 기본 설정(운영)으로 돈다.
-            failures = []
-            for mac in macs:
-                try:
-                    monitor.clear_retain(mac, "retain 삭제(수동)")
-                except Exception as exc:
-                    failures.append(f"{mac}({exc})")
-                    monitor.log(f"retain 삭제(수동) S/{mac} 실패: {exc}")
+            # 모든 MAC에 먼저 보내고 PUBACK을 함께 기다린다(전체 15초 안). 성공한 MAC은 이미 정리돼 있다.
+            failures = monitor.clear_retains(macs, "retain 삭제(수동)")
             if failures:
                 raise RuntimeError(
                     f"retain 삭제 일부/전체 실패: 성공 {len(macs) - len(failures)}/{len(macs)}, 실패 {', '.join(failures)}"

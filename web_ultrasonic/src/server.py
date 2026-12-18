@@ -47,7 +47,8 @@ async def _lifespan(_app: FastAPI):
         pass
     try:
         monitor.disconnect()
-        monitor.csv_writer.shutdown()
+        # 기록기는 monitor.csv(CsvWriter)다. 큐에 남은 패킷을 끝까지 쓰고 파일을 닫는다.
+        monitor.csv.shutdown()
     except Exception:
         pass
     try:

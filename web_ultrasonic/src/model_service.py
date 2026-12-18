@@ -35,7 +35,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -92,6 +92,14 @@ def estimate_train_seconds(params, factor=1.0):
 IDS_LIMIT = 5000  # 목록 '조회 결과 전체 선택'이 한 번에 받는 id 수 상한
 AUTO_INFER_QUEUE_SIZE = 200
 AUTO_INFER_ERROR_LOG_INTERVAL_S = 30.0
+# 판정 따라잡기: 실시간 큐가 가득 찼거나(MODE 1 연속 수신), AI 서버가 꺼져 있었거나, 웹이 재시작되어 큐가 비면서
+# 판정하지 못한 패킷을 나중에 다시 추론한다. 큐가 비어 있고 AI 서버가 정상일 때만, 이 간격마다 한 묶음씩 한다.
+AUTO_INFER_CATCHUP_INTERVAL_S = 60.0
+AUTO_INFER_CATCHUP_HOURS = 24      # 이보다 오래된 패킷은 따라잡지 않는다
+AUTO_INFER_CATCHUP_BATCH = 100     # 한 번에 추론할 최대 건수(그 사이 들어온 실시간 패킷이 오래 기다리지 않게)
+AUTO_INFER_MAX_ATTEMPTS = 3        # AI 서버가 정상인데도 이만큼 실패한 패킷은 포기한다(깨진 데이터 등)
+# 방금 받은 패킷은 따라잡기에서 뺀다. 저장 직후 실시간 대기열에 들어가기 전에 따라잡기가 집으면 같은 패킷을 두 번 추론한다.
+AUTO_INFER_CATCHUP_SETTLE_S = 60
 
 DEFAULT_MODEL_KEY = "default"
 DEFAULT_MODEL_NAME = "기본 모델 (default)"
@@ -172,6 +180,10 @@ class ModelService:
         self._log_fn = None
         self._warned_missing = set()
         self._last_error_log = {}
+        # 판정 따라잡기 상태(워커 스레드만 쓴다): 마지막 실행 시각, MAC별 '여기까지는 판정 끝' packet.id, 패킷별 실패 횟수
+        self._catchup_at = 0.0
+        self._catchup_clean = {}
+        self._catchup_attempts = {}
         # 백그라운드 학습 작업(한 번에 1개). 2026-12-04.
         # {model_id, name, mac, file_key, estimate_s, started_at, started(monotonic), cancel(Event), thread}
         self._train_lock = threading.Lock()
@@ -332,8 +344,12 @@ class ModelService:
         }
 
     def set_auto_infer(self, enabled):
-        """실시간 자동 추론 전역 ON/OFF 저장."""
-        value = {"enabled": bool(enabled)}
+        """실시간 자동 추론 전역 ON/OFF 저장.
+
+        켠 시각(changed_at)도 남긴다. 판정 따라잡기는 이 시각 이후 패킷만 본다(일부러 끈 동안 받은 패킷,
+        예를 들어 MODE 1 수집 데이터를 다시 켠 뒤 한꺼번에 추론하지 않게).
+        """
+        value = {"enabled": bool(enabled), "changed_at": datetime.now().isoformat(timespec="milliseconds")}
         self.store.save_setting(AUTO_INFER_SETTING_KEY, value)
         return self.auto_infer_config()
 
@@ -454,7 +470,7 @@ class ModelService:
             self._queue.put_nowait((int(packet_id), str(mac)))
             return True
         except queue.Full:
-            self._emit_error_throttled("queue_full", f"{mac} 자동 추론 대기열이 가득 차 패킷 {packet_id}을(를) 건너뜁니다")
+            self._emit_error_throttled("queue_full", f"{mac} 자동 추론 대기열이 가득 차 패킷 {packet_id}을(를) 지금은 건너뜁니다(대기열이 비면 따라잡기로 판정)")
             return False
 
     def process_one_auto_infer(self, packet_id, mac):
@@ -490,6 +506,13 @@ class ModelService:
             try:
                 job = self._queue.get(timeout=0.5)
             except queue.Empty:
+                # 실시간 큐가 비었을 때만 판정 따라잡기를 한다(실시간 패킷이 먼저).
+                if time.monotonic() - self._catchup_at >= AUTO_INFER_CATCHUP_INTERVAL_S:
+                    self._catchup_at = time.monotonic()
+                    try:
+                        self.catch_up_once()
+                    except Exception as exc:
+                        self._emit_error_throttled("catchup_exc", f"자동 추론 따라잡기 오류: {exc}")
                 continue
             if job is None:
                 self._queue.task_done()
@@ -501,6 +524,97 @@ class ModelService:
                 self._emit_error_throttled("worker_exc", f"자동 추론 워커 오류: {exc}")
             finally:
                 self._queue.task_done()
+
+    def catch_up_once(self):
+        """판정 따라잡기 한 번. 실시간 자동 추론에서 빠진 최근 패킷(AUTO_INFER_CATCHUP_HOURS 안)을 추론한다.
+
+        빠지는 경우: 실시간 큐가 가득 참(MODE 1 연속 수신), AI 서버가 꺼졌거나 워커 이상, 웹 재시작으로 큐가 비어 사라짐.
+        - 전역 자동 추론이 꺼져 있거나 AI 서버 /health가 정상이 아니면 하지 않는다(실패 횟수도 세지 않음).
+        - 대상: 이름이 있고 추론을 끄지 않은 센서. 전역 자동 추론을 다시 켠 경우 켠 시각 이후 패킷만.
+          받은 지 AUTO_INFER_CATCHUP_SETTLE_S초가 안 된 패킷은 실시간 판정 몫이라 보지 않는다(같은 패킷 이중 추론 방지).
+        - 오래된 것부터 한 번에 AUTO_INFER_CATCHUP_BATCH건까지. 큐에 실시간 패킷이 들어오면 중간에 멈춘다.
+        - MAC마다 '여기까지는 판정 끝'인 packet.id를 기억해 다음 조회는 그 뒤부터 본다(매번 하루치를 훑지 않음).
+        - AI 서버가 정상인데 AUTO_INFER_MAX_ATTEMPTS번 실패한 패킷은 포기하고 로그를 남긴다.
+        돌려주는 값: {"checked": 본 패킷 수, "inferred": 추론 성공 수, "gave_up": 포기 수} 또는 None(하지 않음).
+        """
+        saved = self.store.get_setting(AUTO_INFER_SETTING_KEY)
+        if isinstance(saved, dict) and not bool(saved.get("enabled", True)):
+            return None
+        if not self.ai_status().get("ok"):
+            return None
+        now = datetime.now()
+        cutoff = (now - timedelta(hours=AUTO_INFER_CATCHUP_HOURS)).isoformat(timespec="milliseconds")
+        settled = (now - timedelta(seconds=AUTO_INFER_CATCHUP_SETTLE_S)).isoformat(timespec="milliseconds")
+        if isinstance(saved, dict) and saved.get("changed_at") and str(saved["changed_at"]) > cutoff:
+            cutoff = str(saved["changed_at"])
+        with self.store.lock:
+            macs = [r["mac"] for r in self.store._conn.execute(
+                """SELECT mac FROM device
+                   WHERE TRIM(display_name) <> '' AND (active_model_id IS NULL OR active_model_id <> 0)"""
+            ).fetchall()]
+        checked = inferred = gave_up = 0
+        budget = AUTO_INFER_CATCHUP_BATCH
+        for mac in macs:
+            if budget <= 0 or self._stop_event.is_set() or not self._queue.empty():
+                break
+            # 쓸 모델이 없거나 모델 파일이 없는 센서는 건너뛴다(실패로 세지 않음. 파일 없음 경고는 실시간 쪽이 남긴다).
+            model, _reason = self.resolve_active_model(mac)
+            if model is None or not self._file_status(model["file_key"])[0]:
+                continue
+            clean = int(self._catchup_clean.get(mac, 0))
+            limit = budget
+            with self.store.lock:
+                # '끝까지 봤다'의 끝도 방금 받은 패킷 앞까지다(그 뒤 패킷은 실시간 판정이 실패하면 다음에 본다).
+                top = self.store._conn.execute(
+                    "SELECT COALESCE(MAX(id), 0) FROM packet WHERE mac = ? AND received_at <= ?", (mac, settled)
+                ).fetchone()[0]
+                rows = [int(r[0]) for r in self.store._conn.execute(
+                    """SELECT p.id FROM packet p
+                       WHERE p.mac = ? AND p.sensor_type = 'ULTRASONIC' AND p.id > ?
+                         AND p.received_at >= ? AND p.received_at <= ?
+                         AND NOT EXISTS (SELECT 1 FROM ai_infer i WHERE i.packet_id = p.id AND i.source = 'auto')
+                       ORDER BY p.id ASC LIMIT ?""",
+                    (mac, clean, cutoff, settled, limit),
+                ).fetchall()]
+            retry_from = None   # 다시 볼 첫 패킷(실패했거나 못 본 패킷)
+            stopped = False
+            for pid in rows:
+                if self._stop_event.is_set() or not self._queue.empty():
+                    retry_from = pid if retry_from is None else retry_from
+                    stopped = True  # 실시간 패킷이 왔다. 나머지는 다음 차례에.
+                    break
+                checked += 1
+                budget -= 1
+                if self.process_one_auto_infer(pid, mac) is not None:
+                    inferred += 1
+                    self._catchup_attempts.pop(pid, None)
+                    continue
+                if not self.ai_status().get("ok"):
+                    retry_from = pid if retry_from is None else retry_from
+                    stopped = True  # 도중에 AI 서버가 멈췄다. 실패로 세지 않고 다음에 다시.
+                    break
+                tries = self._catchup_attempts.get(pid, 0) + 1
+                if tries >= AUTO_INFER_MAX_ATTEMPTS:
+                    gave_up += 1
+                    self._catchup_attempts.pop(pid, None)
+                    self._emit_log(f"{mac} 패킷 {pid} 자동 추론을 {tries}번 실패해 다시 시도하지 않습니다")
+                else:
+                    self._catchup_attempts[pid] = tries
+                    retry_from = pid if retry_from is None else retry_from
+            # MAC별 '여기까지는 판정 끝' 위치를 옮긴다. 다음 조회는 이 id 다음부터.
+            if retry_from is not None:
+                self._catchup_clean[mac] = retry_from - 1
+            elif len(rows) < limit:
+                self._catchup_clean[mac] = max(clean, int(top))  # 빠진 패킷을 끝까지 다 봤다
+            elif rows:
+                self._catchup_clean[mac] = rows[-1]              # 한도까지 봤다. 나머지는 다음 차례에
+            if stopped:
+                break
+        if len(self._catchup_attempts) > 10000:  # 오래 쌓이지 않게(따라잡기 범위를 벗어난 패킷 등)
+            self._catchup_attempts.clear()
+        if inferred or gave_up:
+            self._emit_log(f"자동 추론 따라잡기: 빠진 패킷 {checked}건 중 {inferred}건 판정, {gave_up}건 포기")
+        return {"checked": checked, "inferred": inferred, "gave_up": gave_up}
 
     # ---------------- 수신 데이터 ----------------
     def packets(self, mac, start="", end="", analyzed="", anomaly="", score_min=None, score_max=None, page=1, size=10,
@@ -1025,7 +1139,7 @@ class ModelService:
         with self.store.transaction():
             # 이 모델을 실시간 적용 중이던 센서는 기본 모델(NULL)로 되돌린다.
             self.store._conn.execute("UPDATE device SET active_model_id = NULL WHERE active_model_id = ?", (model["id"],))
-            # 지울 추론 기록을 마지막 추론으로 가리키던 센서는, 남은 실시간 추론 중 가장 최근 것으로 다시 맞춘다
+            # 지울 추론 기록을 마지막 추론으로 가리키던 센서는, 남은 실시간 추론 중 가장 최근 패킷의 것으로 다시 맞춘다
             # (예: 전용 모델을 지우면 그전에 기본 모델로 한 판정이 다시 보인다. 남은 것이 없으면 NULL = 판정 없음).
             stale = [r["mac"] for r in self.store._conn.execute(
                 """SELECT d.mac FROM device d JOIN ai_infer i ON i.id = d.last_auto_infer_id
@@ -1034,8 +1148,9 @@ class ModelService:
             for stale_mac in stale:
                 self.store._conn.execute(
                     """UPDATE device SET last_auto_infer_id = (
-                           SELECT MAX(ai.id) FROM ai_infer ai JOIN packet p ON p.id = ai.packet_id
-                           WHERE p.mac = ? AND ai.source = 'auto')
+                           SELECT ai.id FROM ai_infer ai JOIN packet p ON p.id = ai.packet_id
+                           WHERE p.mac = ? AND ai.source = 'auto'
+                           ORDER BY ai.packet_id DESC, ai.id DESC LIMIT 1)
                        WHERE mac = ?""",
                     (stale_mac, stale_mac),
                 )
@@ -1078,11 +1193,15 @@ class ModelService:
                     (row["id"], model["id"], source, score, threshold, anomaly, _now()),
                 )
                 if source == "auto":
-                    # 센서 현황이 바로 찾도록 그 MAC의 마지막 실시간 추론 id를 함께 남긴다(더 큰 id로만 바꾼다).
+                    # 센서 현황이 바로 찾도록 그 MAC의 '가장 최근 패킷'의 실시간 추론 id를 함께 남긴다.
+                    # 기준은 추론 순서가 아니라 패킷 순서다: 판정 따라잡기가 예전 패킷을 나중에 추론해도
+                    # 지금 가리키는 추론의 패킷보다 같거나 새 패킷일 때만 바꾼다(같은 패킷이면 새 추론으로).
                     self.store._conn.execute(
                         """UPDATE device SET last_auto_infer_id = ?
-                           WHERE mac = ? AND (last_auto_infer_id IS NULL OR last_auto_infer_id < ?)""",
-                        (cursor.lastrowid, row["mac"], cursor.lastrowid),
+                           WHERE mac = ? AND (
+                               last_auto_infer_id IS NULL
+                               OR COALESCE((SELECT packet_id FROM ai_infer WHERE id = device.last_auto_infer_id), 0) <= ?)""",
+                        (cursor.lastrowid, row["mac"], row["id"]),
                     )
         except sqlite3.IntegrityError:
             raise ValueError("모델 또는 패킷이 삭제되어 추론 결과를 저장할 수 없습니다") from None

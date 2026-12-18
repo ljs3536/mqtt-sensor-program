@@ -96,9 +96,9 @@ git에는 `web_ultrasonic/sensor.sqlite*`와 `web_ultrasonic/models/*`(학습한
 | 스레드 | 하는 일 |
 | --- | --- |
 | uvicorn 요청 스레드 | HTTP 요청 |
-| 수신 paho 루프 | 디코드 → CSV 큐 → `save_packet` → 자동 추론 큐에 넣기 |
+| 수신 paho 루프 | 디코드 → 메모리 갱신(`MonitorService.lock` 안) → 잠금을 푼 뒤 CSV 큐 → `save_packet` → 자동 추론 큐에 넣기 |
 | CSV 기록 | 큐에서 꺼내 파일에 쓴다 |
-| `auto-infer` | 자동 추론 큐(최대 200건)에서 꺼내 AI 서버 `/infer`를 부르고 `ai_infer`에 기록 |
+| `auto-infer` | 자동 추론 큐(최대 200건)에서 꺼내 AI 서버 `/infer`를 부르고 `ai_infer`에 기록. 큐가 비면 1분마다 판정 따라잡기(빠진 최근 패킷 추론) |
 | 학습 작업 | 모델 생성 한 번에 하나. AI 서버 `/update`를 부르고 결과를 `ai_model`에 저장 |
 | `ultra-hourly-stats` | 매시 정각 뒤 1분 안에 새 패킷만 증분 집계(300줄씩 짧게 잠금) |
 | `site-watch` | 1분마다 센서 상태를 판정해 바뀐 것만 기록(수신 중일 때만) |
@@ -110,19 +110,21 @@ git에는 `web_ultrasonic/sensor.sqlite*`와 `web_ultrasonic/models/*`(학습한
 1. 브로커에 붙으면 고른 토픽(기본 `D/#`)과 설정 토픽 `S/#`를 구독한다.
 2. 진동 패킷(samplerate·numofsample이 있는 패킷)은 디코드·저장하지 않고 MAC마다 한 번 "진동 패킷은 받지 않습니다" 로그만 남긴다(DB·CSV·MAC 목록에도 넣지 않음).
 3. 초음파 H 프레임(헤더 12 + float32 LE 320개 = 1,292바이트)을 FFT 크기 M 320점으로 푼다.
-4. 같은 패킷을 CSV(MAC마다 `{MAC}_ULTRASONIC_sensorData_hex.csv`, `_decoded_samples.csv`, 연결마다 `YYYYMMDD_HHMMSS/` 폴더)와 `packet` 표(원본 HEX 그대로)에 넣는다. dB 환산은 저장할 때 하지 않고 그래프·통계를 계산할 때만 한다.
-5. 저장 직후 `(packet_id, mac)`를 자동 추론 큐에 넣는다. 전체 자동 추론이 꺼져 있거나, 이름이 등록되지 않았거나, 추론을 끈(`active_model_id = 0`) 센서는 큐에 넣지 않는다(5.2).
-6. 메모리의 최신 스펙트럼을 수신 모니터 그래프로 보낸다(M과 추정 dB SPL).
-7. `S/{MAC}` 설정은 `sensor_config`에 남기고(바뀐 경우만), 수집(MODE 1) retain 자동 삭제 대기를 센다([기능상세 1.3](web_ultrasonic-기능상세.md)).
+4. MAC 목록·최신 스펙트럼·받은 수는 `MonitorService.lock` 안에서 메모리만 바꾸고, 아래 저장은 잠금을 푼 뒤 한다(화면 상태 조회가 DB 저장을 기다리지 않게). 같은 paho 스레드에서 차례로 하므로 저장 순서는 수신 순서와 같다.
+5. 같은 패킷을 CSV(MAC마다 `{MAC}_ULTRASONIC_sensorData_hex.csv`, `_decoded_samples.csv`, 연결마다 `YYYYMMDD_HHMMSS/` 폴더)와 `packet` 표(원본 HEX 그대로)에 넣는다. dB 환산은 저장할 때 하지 않고 그래프·통계를 계산할 때만 한다.
+6. 저장 직후 `(packet_id, mac)`를 자동 추론 큐에 넣는다. 전체 자동 추론이 꺼져 있거나, 이름이 등록되지 않았거나, 추론을 끈(`active_model_id = 0`) 센서는 큐에 넣지 않는다(5.2).
+7. 메모리의 최신 스펙트럼을 수신 모니터 그래프로 보낸다(M과 추정 dB SPL). 화면은 `GET /api/monitor/state?device=&log_seq=&have=`로 조회하고, 로그 번호(`log_seq`)·스펙트럼 키(`have` = `latest_key`)가 그대로면 서버가 `logs`·`latest`를 `null`로 보낸다.
+8. `S/{MAC}` 설정은 `sensor_config`에 남기고(바뀐 경우만), 수집(MODE 1) retain 자동 삭제 대기를 센다([기능상세 1.3](web_ultrasonic-기능상세.md)).
 
 ### 5.2 실시간 자동 추론
 
 1. 큐에 들어온 패킷의 센서 적용 모델을 고른다(`device.active_model_id`: `NULL` 기본 모델, `0` 끔, 양수 전용 모델). 전체 ON/OFF는 `app_setting 'auto_infer'`.
 2. 모델 파일이 있으면 AI 서버 `/infer`에 원본 M 320점과 모델 경로를 보낸다(제한 120초).
 3. 결과를 `ai_infer`에 `source = 'auto'`로 기록한다(점수, 추론 때 임계치, 판정).
-4. 센서 현황 상태와 카드에 바로 반영된다.
+4. 센서 현황 상태와 카드에 바로 반영된다(`device.last_auto_infer_id`는 가장 최근 패킷의 추론을 가리킨다).
+5. 큐가 비어 있으면 1분마다 판정 따라잡기를 한다: AI 서버가 정상일 때 최근 24시간 안에서 실시간 판정이 빠진 패킷을 오래된 것부터 100건씩 추론한다. 같은 패킷이 3번 실패하면 포기한다. 규칙은 [기능상세 4.2](web_ultrasonic-기능상세.md).
 
-AI 서버가 꺼져 있어도 수신·저장은 영향이 없다. 오류 로그는 30초에 한 번만, 모델 파일이 없으면 센서·모델마다 한 번만 알린다. 이름 없는 MAC·추론을 끈 센서는 큐에 들어가지 않고, 형식이 잘못된 패킷은 워커에서 건너뛴다. '화면 표시'를 끈 센서는 추론한다. 큐가 가득 차면(200건) 그 패킷은 건너뛰고 로그를 남긴다.
+AI 서버가 꺼져 있어도 수신·저장은 영향이 없다. 오류 로그는 30초에 한 번만, 모델 파일이 없으면 센서·모델마다 한 번만 알린다. 이름 없는 MAC·추론을 끈 센서는 큐에 들어가지 않고, 형식이 잘못된 패킷은 워커에서 건너뛴다. '화면 표시'를 끈 센서는 추론한다. 큐가 가득 차면(200건) 그 패킷은 지금은 건너뛰고 로그를 남기며, 판정 따라잡기가 나중에 추론한다.
 
 ### 5.3 모델 만들기(학습)
 
@@ -155,7 +157,7 @@ AI 서버가 꺼져 있어도 수신·저장은 영향이 없다. 오류 로그�
 | 경로 | 기능 |
 | --- | --- |
 | `GET /api/health` | 상태 확인. DB를 건드리지 않고 `{ok: true}`만 돌려준다(Docker `HEALTHCHECK`용) |
-| `POST /api/monitor/connect`, `disconnect`, `logs/clear` · `GET /api/monitor/state` | 수신 연결, 상태, 최신 스펙트럼 |
+| `POST /api/monitor/connect`, `disconnect`, `logs/clear`, `devices/clear` · `GET /api/monitor/state` | 수신 연결, 로그 지우기, 받은 MAC 목록 비우기, 상태·최신 스펙트럼(`device`, `log_seq`, `have`로 바뀐 것만 받음) |
 | `POST /api/monitor/command` | 초음파 MODE 적용(`apply`), 설정 조회(`query`), retain 삭제(`clear`). `macs` 목록 전체(최대 100대)에 MAC마다 보내고, 일부 실패 시 실패 목록을 400으로 알림 |
 | `GET /api/db/devices`, `profile` · `POST/DELETE /api/db/device-name` · `POST /api/db/device-visible` | 장치 |
 | `GET/POST /api/analysis/ultrasonic-db` | dB SPL 환산 설정(저장하면 통계 전체 재집계, 잘못된 값은 400) |

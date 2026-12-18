@@ -75,6 +75,7 @@ if ($("magUnit")) {
 window.onUltrasonicDbSaved = () => {
   yHold.db = null; // 보정이 바뀌면 dB 크기가 달라지므로 아래 그래프 누적만 새로 시작
   lastKey = "";
+  lastHave = "";
   refresh().catch(() => {});
 };
 
@@ -195,7 +196,7 @@ function draw(target, view) {
   lastTarget = target || "";
   lastView = view || null;
   const unit = currentMagUnit();
-  const key = view ? `${target}|${view.received_at}|${view.db_formula}|${unit}` : `empty|${unit}`;
+  const key = view ? `${target}|${view.received_at}|${lastHave || view.db_formula}|${unit}` : `empty|${unit}`;
   if (key === lastKey) return;
   lastKey = key;
   const meta = applyMagUnitMeta(unit);
@@ -464,6 +465,21 @@ $("clearMacs").onclick = () => {
   document.querySelectorAll("#macs input").forEach((input) => { input.checked = false; });
   $("macCount").textContent = "0개 선택";
   showRetain();
+};
+
+// 목록 비우기: 서버 메모리의 수신 MAC·그래프·수신 개수를 지운다(DB·retain은 그대로). 체크도 함께 푼다.
+$("resetMacList").onclick = async () => {
+  if (!confirm("수신 MAC 목록·최신 그래프·수신 개수를 비웁니다.\n저장된 데이터·이름·브로커 retain은 그대로이고, 다음 패킷이 오면 그 MAC이 다시 보입니다.")) return;
+  try {
+    const response = await fetch("/api/monitor/devices/clear", { method: "POST" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  } catch (error) {
+    alert(`목록을 비우지 못했습니다: ${error.message}`);
+    return;
+  }
+  $("clearMacs").onclick();
+  lastHave = "";
+  refresh().catch(() => {});
 };
 
 /** 명령 대상. 체크한 MAC과 직접 입력 MAC을 합친다. */
@@ -740,16 +756,50 @@ function showPollError() {
   status.textContent = "서버 응답 없음";
 }
 
-async function refresh() {
-  const query = graphDevice ? `?device=${encodeURIComponent(graphDevice)}` : "";
+// 상태 조회는 한 번에 하나만 보낸다. 예전에는 1초마다 앞 요청이 끝났는지와 상관없이 새 요청을 보내서,
+// 응답이 잠깐 1초를 넘기면 요청이 쌓여 브라우저의 같은 서버 동시 연결 한도(6개)에 걸렸고,
+// 몇 초 멈췄다가 6~8건이 한꺼번에 보였다. 진행 중이면 새로 보내지 않고 끝난 뒤 한 번 더 부른다.
+const POLL_TIMEOUT_MS = 4000;   // 이 시간 안에 응답이 없으면 끊고 '서버 응답 없음'으로 보인다
+const POLL_LIVE_MS = 1000;      // 수신 연결 중 조회 간격
+const POLL_IDLE_MS = 5000;      // 연결 안 됨·서버 응답 없음일 때 조회 간격(다른 화면에서 연결하거나 서버가 돌아오면 따라간다)
+let refreshing = null;          // 진행 중인 조회(Promise)
+let refreshAgain = false;       // 진행 중에 다시 조회해 달라는 요청이 왔는지(그래프 MAC 변경 등)
+let lastLogSeq = null;          // 마지막으로 받은 로그 번호. 서버는 같으면 로그를 생략한다
+let lastHave = "";              // 마지막으로 받은 그래프 열쇠. 서버는 같으면 그래프를 생략한다
+
+function refresh() {
+  if (refreshing) {
+    refreshAgain = true;
+    return refreshing;
+  }
+  refreshing = refreshOnce().finally(() => {
+    refreshing = null;
+    if (refreshAgain) {
+      refreshAgain = false;
+      refresh().catch(() => {});
+    }
+  });
+  return refreshing;
+}
+
+async function refreshOnce() {
+  const params = new URLSearchParams();
+  if (graphDevice) params.set("device", graphDevice);
+  if (lastLogSeq !== null) params.set("log_seq", String(lastLogSeq));
+  if (lastHave) params.set("have", lastHave);
+  const query = params.toString() ? `?${params}` : "";
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), POLL_TIMEOUT_MS);
   let data;
   try {
-    const response = await fetch(`/api/monitor/state${query}`);
+    const response = await fetch(`/api/monitor/state${query}`, { signal: controller.signal, cache: "no-store" });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     data = await response.json();
   } catch (error) {
     showPollError();
     throw error;
+  } finally {
+    clearTimeout(timer);
   }
   monitorLive = !!data.active;
   macNames = data.names || {};
@@ -759,8 +809,10 @@ async function refresh() {
     ? `저장 폴더: ${data.csv_dir}`
     : "CSV 체크 시 연결 중 수신 데이터를 HEX와 decoded CSV로 저장합니다(DB에는 항상 저장).";
   const log = $("log");
-  const nextLog = (data.logs || []).join("\n");
-  if (nextLog !== lastLogText) {
+  // logs가 null이면 지난번과 같은 로그라 서버가 생략한 것이다(그대로 둔다).
+  if (Array.isArray(data.logs)) lastLogSeq = data.log_seq;
+  const nextLog = Array.isArray(data.logs) ? data.logs.join("\n") : lastLogText;
+  if (nextLog !== null && nextLog !== lastLogText) {
     const atBottom = lastLogText === null || (log.scrollHeight - log.scrollTop - log.clientHeight) < 32;
     lastLogText = nextLog;
     log.textContent = nextLog;
@@ -782,16 +834,26 @@ async function refresh() {
     box.value = previous && devices.includes(previous) ? previous : "";
   }
   graphDevice = box.value;
-  draw(data.target, data.latest);
+  lastHave = data.latest_key || "";
+  // latest_same이면 지난번과 같은 그래프라 서버가 생략한 것이다(다시 그리지 않음).
+  if (!data.latest_same) draw(data.target, data.latest);
   showRetain();
   showCollect(data.collect_pending);
 }
 $("device").onchange = () => { graphDevice = $("device").value; refresh().catch(() => {}); };
 $("manualMac").addEventListener("input", refreshNameMacs);
 
-refresh().then(() => loadName()).catch(() => {});
-// 연결 중일 때만 1초마다 최신 스펙트럼·로그·MAC 목록을 가져온다(탭이 안 보이면 쉼).
-setInterval(() => {
-  if (monitorLive && !document.hidden) refresh().catch(() => {});
-}, 1000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden && monitorLive) refresh().catch(() => {}); });
+// 앞 조회가 끝난 뒤 다음 조회를 예약한다(setInterval처럼 겹치지 않음). 연결 중 1초, 아니면 5초.
+// 첫 조회가 끝나 monitorLive가 반영된 뒤 폴링을 시작해, 연결 중인데 처음 한 번만 5초 기다리는 일이 없게 한다.
+// 첫 조회가 실패하거나 연결 전에 화면을 열어도 계속 확인하므로, 서버가 돌아오거나 다른 화면에서 연결하면 따라간다.
+// 탭이 안 보이면 조회를 쉰다.
+function schedulePoll() {
+  setTimeout(async () => {
+    if (!document.hidden) {
+      try { await refresh(); } catch (_) { /* showPollError가 이미 표시함 */ }
+    }
+    schedulePoll();
+  }, monitorLive ? POLL_LIVE_MS : POLL_IDLE_MS);
+}
+refresh().then(() => loadName()).catch(() => {}).finally(schedulePoll);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh().catch(() => {}); });

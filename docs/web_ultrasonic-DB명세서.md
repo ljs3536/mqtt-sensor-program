@@ -100,7 +100,7 @@ erDiagram
 | `last_rssi` | `TEXT` | `NOT NULL DEFAULT ''` | 마지막 AP 신호 세기(`apRssi` 원본 그대로). 기존 DB는 시작할 때 열을 더한다 |
 | `last_ssid` | `TEXT` | `NOT NULL DEFAULT ''` | 마지막 AP 이름(`apSsid` 원본 그대로). 기존 DB는 시작할 때 열을 더한다 |
 | `last_rev` | `TEXT` | `NOT NULL DEFAULT ''` | 마지막 펌웨어 Rev(`Rev` 원본 그대로). 화면은 세 자리로 보인다(2 → `002`). 기존 DB는 시작할 때 열을 더한다 |
-| `last_auto_infer_id` | `INTEGER` | `NULL` 허용 | 이 MAC의 마지막 실시간(`auto`) 추론 `ai_infer.id`. 센서 현황이 마지막 판정을 바로 찾는 캐시다. 자동 추론을 저장할 때 더 큰 id로만 바꾼다. 수동(`manual`) 추론은 바꾸지 않는다. 기존 DB는 시작할 때 열을 더하고 지금까지의 추론 기록으로 한 번 채운다 |
+| `last_auto_infer_id` | `INTEGER` | `NULL` 허용 | 이 MAC의 마지막 실시간(`auto`) 추론 `ai_infer.id`. 센서 현황이 마지막 판정을 바로 찾는 캐시다. 가장 최근 **패킷**의 실시간 추론을 가리킨다: 자동 추론을 저장할 때 지금 가리키는 추론의 패킷보다 같거나 새 패킷이면 바꾼다(판정 따라잡기가 예전 패킷을 나중에 추론해도 최신 판정을 덮지 않음). 수동(`manual`) 추론은 바꾸지 않는다. 기존 DB는 시작할 때 열을 더하고 지금까지의 추론 기록 중 가장 최근 패킷의 것으로 한 번 채운다 |
 
 **목록에 나오는 조건과 자동 추론 조건은 다르다**
 
@@ -166,7 +166,7 @@ erDiagram
 | --- | --- | --- | --- |
 | `mqtt` | `{"host", "port", "topic", "qos", "csv", "auto"}` | 없음 | 수신 모니터의 마지막 연결. `auto=true`면 서버를 다시 켤 때 자동으로 다시 연결 |
 | `ultrasonic_db` | `{"offset_db": 63.4, "corrections": [[kHz, dB], ...]}` | 63.4 + Knowles NM 13점 | 추정 dB SPL 기준 상수와 주파수 보정(kHz 순, 직선 보간). 바뀌면 통계 전체 재집계 |
-| `auto_infer` | `{"enabled": true}` | `true` | 실시간 자동 추론 전체 ON/OFF |
+| `auto_infer` | `{"enabled": true, "changed_at": "…"}` | `true` | 실시간 자동 추론 전체 ON/OFF. `changed_at`은 마지막으로 바꾼 시각(밀리초)이며, 판정 따라잡기는 이 시각 이후 패킷만 본다 |
 | `ultra_collect_pending` | `{MAC: {"since", "packets", "source", "payload"}}` | `{}` | 수집(MODE 1) retain 자동 삭제 대기. 그 MAC 데이터 2건을 받으면 retain을 지우고 항목을 뺀다. MODE 0·retain 삭제 시 해제 |
 | `ultra_stat_baseline` | `{"days": 7, "starts": {MAC: "YYYY-MM-DDTHH:00:00"}}` | `{"days": 7, "starts": {}}` | 초음파 통계 ΔdB 기준 기간(1~90일, 기본 7일)과 센서별 기준 시작 시각 |
 
@@ -205,7 +205,7 @@ erDiagram
 **삭제(학습 모델만):** 한 번에 다음을 함께 지운다.
 - 이 모델을 쓰던 `device.active_model_id` → `NULL`(기본 모델로 돌아감)
 - `ai_infer`, `ai_model_packet`의 이 모델 행
-- 지운 추론을 마지막 판정으로 가리키던 `device.last_auto_infer_id` → 남은 실시간 추론 중 가장 최근 것(없으면 `NULL` = 판정 없음)
+- 지운 추론을 마지막 판정으로 가리키던 `device.last_auto_infer_id` → 남은 실시간 추론 중 가장 최근 패킷의 것(없으면 `NULL` = 판정 없음)
 - `ai_model` 행
 - 모델 파일 2개
 

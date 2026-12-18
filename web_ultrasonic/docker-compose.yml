@@ -55,6 +55,10 @@ services:
     restart: unless-stopped
     init: true
     mem_limit: 4g
+    # CPU 상한(코어 수). 추론 워커 2개 × 2스레드 + 학습이 겹쳐도 웹(MQTT 수신·화면 응답)이 쓸 CPU를 남긴다.
+    # 서버 코어 수보다 크게 주면 컨테이너가 뜨지 않는다. 바꾸려면 compose 옆 .env에 ULTRA_AI_CPUS=3.0 처럼 적는다.
+    # 기준: 4코어 서버 2.0, 8코어 서버 4.0. 2코어 서버면 1.0으로 낮춘다.
+    cpus: ${ULTRA_AI_CPUS:-2.0}
     environment:
       FAST_INFER_WORKERS: "2"
       FAST_TRAIN_WORKERS: "1"
