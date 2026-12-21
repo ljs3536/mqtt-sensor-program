@@ -68,6 +68,7 @@ AI 서버(`ai_server_ultrasonic`)가 꺼져 있어도 수신·저장은 된다. 
 | `new_receiver_V070_ultrasonic_period_guard.py`           | 센서 수신기 V070 (retain 명령, 초음파 MODE 포함)              |
 | `new_piezo_adc_V063_axis_units_aligned.py`               | 센서 수신·분석 프로그램(이전 버전 계열)                       |
 | `mqtt_wave_replay_generator_….py`                        | CSV 재생·MQTT 전송 프로그램                                   |
+| `sensor_emulator_v001.py`                                | 가상 센서: `S/{MAC}` retain 명령에 따라 진동·초음파 데이터 전송(시험용) |
 | `serial_mqtt_packet_spec.md`                             | 시리얼·MQTT 패킷 규격(모드 A, '초음파 신규' 패킷과 MODE 명령) |
 | `mems_lsb_scale.json`, `mems_frequency_sensitivity.json` | MEMS 보정(프로그램 전용, 웹의 파일과 따로)                    |
 | `requirements.txt`                                       | 프로그램 패키지 (PySide6, pyqtgraph 등)                       |
@@ -136,6 +137,7 @@ ai_server_ultrasonic\.venv\Scripts\python.exe -m uvicorn ai_server_ultrasonic.fa
 .venv\Scripts\python.exe program\new_receiver_V070_ultrasonic_period_guard.py
 .venv\Scripts\python.exe program\new_piezo_adc_V063_axis_units_aligned.py
 .venv\Scripts\python.exe program\mqtt_wave_replay_generator_v073_pyqtgraph_analysis_data_export.py
+.venv\Scripts\python.exe program\sensor_emulator_v001.py
 ```
 
 ## 3. 운영 배포 (웹)
@@ -198,4 +200,5 @@ docker compose up -d --force-recreate
 | web_db         | [구성과 데이터흐름](docs/web_db-구성과-데이터흐름.md) · [기능상세](docs/web_db-기능상세.md) · [화면정리](docs/web_db-화면정리.md) · [DB명세서](docs/web_db-DB명세서.md) · [프로그램 반영현황](docs/web_db-프로그램-반영현황.md) |
 | web_ultrasonic | [구성과 데이터흐름](docs/web_ultrasonic-구성과-데이터흐름.md) · [기능상세](docs/web_ultrasonic-기능상세.md) · [화면정리](docs/web_ultrasonic-화면정리.md) · [DB명세서](docs/web_ultrasonic-DB명세서.md)                         |
 | ai_server      | [구성과 API](docs/ai_server-구성과-API.md)                                                                                                                                                                                      |
+| program        | [센서 에뮬레이터 사용법](docs/program-센서-에뮬레이터.md) |
 | 공통           | [단위환산](docs/단위환산.md) · [초음파 FFT → dB SPL 변환](docs/초음파-FFT-dBSPL-변환.md) · [운영 배포 절차](docs/운영-배포-절차.md)                                                                                             |

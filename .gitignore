@@ -1,5 +1,7 @@
 .venv/
 data_csv/
+# 센서 에뮬레이터가 기억하는 화면 값
+program/sensor_emulator_settings.json
 web/uploads/
 web_db/sensor.sqlite
 web_db/sensor.sqlite-wal
