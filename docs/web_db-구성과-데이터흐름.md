@@ -24,6 +24,7 @@
 - 기본 실행은 `127.0.0.1`에만 연다. 인증이 없으므로 `--host 0.0.0.0`으로 열면 같은 망의 누구나 센서 명령을 보낼 수 있다.
 - 수신 CSV 폴더 이름은 어디서나 `data_csv_web`이다(운영 서버에 이미 있는 이름). Docker로 바꿔도 기존 CSV를 그대로 읽고 새 CSV를 거기에 쌓는다.
 - Docker 컨테이너는 시작할 때 `data_csv_web` 주인과 같은 사용자로 바꿔 실행한다(이미지 안 `docker/entrypoint.sh`). 폴더가 없으면 Docker가 root로 만들고 root로 돈다.
+- Docker 상태 확인(`HEALTHCHECK`): 30초마다 `GET /api/site/status`를 부르고 3회 연속 실패하면 `unhealthy`로 표시한다(`docker ps`로 확인). MQTT 연결 여부와는 상관없고, 표시만 할 뿐 자동으로 다시 켜지는 않는다.
 - 배포 파일 만들기: `python docker/make_bundle.py`(빌드 + `docker save` → `docker-bundle/`). Dockerfile은 `web_db/Dockerfile`, 패키지 목록은 `web_db/requirements.txt`. 직접 빌드는 루트에서 `docker build -f web_db/Dockerfile -t sensor-web:latest .`
 - `--force-recreate`가 없으면 이미지 이름이 같아 이전 컨테이너가 계속 돌 수 있다. 새 이미지를 올릴 때는 compose 파일도 같이 바꾼다.
 - 운영 서버에 처음 올리는 순서는 [운영-배포-절차.md](운영-배포-절차.md).
@@ -233,14 +234,14 @@ python -m web_db.src.import_csv D:\20261106_100046           # 지우지 않고 
 `/generator`와 `/studio`는 같은 `ReplayService` 하나를 쓴다.
 
 1. 열기
-   - `/generator`: 올린 파일을 임시 파일에 쓰고 `load_file`이 패킷 목록을 만든 뒤 지운다. ADXL X/Y/Z CSV 세 개는 세트로 묶는다(6.1). 깨진 HEX는 앞부분만 복구해 미리보기에만 쓴다.
+   - `/generator`: 올린 파일을 임시 파일에 쓰고 `load_file`이 패킷 목록을 만든 뒤 지운다. ADXL X/Y/Z CSV 세 개는 세트로 묶는다(6.1). PIEZO·ADXL CSV의 길이가 틀리거나 깨진 HEX는 앞부분만 복구해 미리보기에만 쓰고, 그릴 수 없는 줄만 건너뛴다.
    - `/studio`: `POST /api/db/load`가 MAC의 최근 N개(최대 200) 또는 기간을 고른다. ADXL은 세 축이 다 있는 `set_key`만 고른다.
 2. 결과는 `replay.templates[센서]`에 들어간다(센서마다 목록 하나).
 3. 미리보기는 `replay.preview`가 패킷 하나를 `graph_curves`로 계산하고 `view_pack`으로 점을 줄인다.
 4. 전송 시작은 센서마다 스레드 하나. 고른 위치부터 끝까지 보내고 처음으로 돌아가 반복한다.
    - 주기는 화면 값, 또는 자동이면 `numofsample / samplerate`. Jitter와 손실(Loss) 옵션을 적용한다.
    - ADXL은 X, Y, Z를 `xyz_gap` ms 간격으로 보낸다. seq 자동이면 수신 쪽이 한 세트로 묶을 수 있는 seq를 붙인다.
-   - 앞부분만 복구한 ADXL 패킷은 보내지 않는다. `_`로 시작하는 메타 키(`_received_at` 등)는 빼고 보낸다.
+   - 앞부분만 복구한 PIEZO·ADXL 패킷은 보내지 않는다. `_`로 시작하는 메타 키(`_received_at` 등)는 빼고 보낸다.
    - publish가 실패하면 로그를 남기고 **모든 센서 송신이 멈춘다**(발생기도 같다).
 5. `GET /api/generator/status`는 메모리의 숫자와 로그만 돌려준다.
 
@@ -272,7 +273,7 @@ python -m web_db.src.import_csv D:\20261106_100046           # 지우지 않고 
 | `spectrum[:n//2+1]` | 단측 스펙트럼 0 Hz~Nyquist | 샘플을 버리는 것이 아니다 |
 | `stat_profile.set_stats` | 자르지 않는다 | 저장된 샘플 전체로 Welch PSD |
 | `store_query` 조회 개수 1~200 | 분석 화면에 올릴 세트 수 | 한 패킷 안 샘플 수는 줄이지 않는다 |
-| `load_file.recover_adxl_hex_prefix` | 깨진 HEX의 앞쪽 완전한 16비트 단어만 | 원본 CSV는 고치지 않는다. 잘린 패킷은 재전송에서 뺀다 |
+| `load_file.recover_adxl_hex_prefix` | 깨진 HEX의 앞쪽 완전한 16비트 단어만(PIEZO·ADXL CSV 공용) | 원본 CSV는 고치지 않는다. 잘린 패킷은 재전송에서 뺀다 |
 | `graph_curves._decimate_xy` | FFT 왕복 검사 그림만 160점 안쪽 | 합격 판정은 전체 샘플로 한다 |
 
 ## 8. HTTP API

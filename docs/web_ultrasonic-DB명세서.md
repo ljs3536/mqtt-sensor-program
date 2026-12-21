@@ -135,7 +135,7 @@ erDiagram
 | `set_key` | `TEXT` | `NOT NULL` | `'H\|{mac}\|{received_at}'` |
 | `set_no` | `INTEGER` | `NULL` | 쓰지 않음(`NULL`) |
 
-- **인덱스:** `idx_packet_mac_time (mac, received_at)`, `idx_packet_mac_type_time (mac, sensor_type, received_at)`
+- **인덱스:** `idx_packet_mac_time (mac, received_at)`, `idx_packet_mac_type_time (mac, sensor_type, received_at)`, `idx_packet_mac_type_id (mac, sensor_type, id)`
 
 ---
 
@@ -364,6 +364,7 @@ erDiagram
 | --- | --- | --- | --- |
 | `idx_packet_mac_time` | `packet` | `(mac, received_at)` | 센서별 최근 수신·간격 |
 | `idx_packet_mac_type_time` | `packet` | `(mac, sensor_type, received_at)` | 진단모델 수신 목록 조회·페이지 |
+| `idx_packet_mac_type_id` | `packet` | `(mac, sensor_type, id)` | 마지막으로 읽은 `id` 뒤의 새 패킷 찾기(통계 증분 집계, 자동 추론 따라잡기) |
 | `idx_ai_infer_packet` | `ai_infer` | `(packet_id, id)` | 패킷별 추론 기록 |
 | `idx_ai_infer_packet_source` | `ai_infer` | `(packet_id, source, id)` | 패킷별 마지막 실시간/테스트 결과 |
 | `idx_ai_infer_model` | `ai_infer` | `(model_id, id)` | 모델별 추론 수·이력 |

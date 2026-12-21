@@ -11,6 +11,9 @@ from datetime import datetime
 from pathlib import Path
 
 import numpy as np
+
+from web_db.src.decode import unescape_bytes
+
 TYPE_NIBBLE = {'PIEZO': 0, 'X': 1, 'Y': 2, 'Z': 3}
 
 def sensor_type_from_seq(seq: str) -> str:
@@ -388,7 +391,37 @@ def load_adxl_csv_xyz(paths: dict[str, str], return_report=False, recover_partia
     return (useful, report) if return_report else useful
 
 
-def load_piezo_csv(path: str) -> list[dict]:
+def _piezo_csv_samples(row):
+    """PIEZO CSV 한 줄의 sensorData에서 그릴 수 있는 샘플을 꺼낸다.
+
+    돌려주는 값: (HEX, 샘플 수, 원본 N, 불완전 이유). 이유가 ''이면 온전한 패킷이다.
+    - 길이가 numofsample × 4와 다르거나 HEX가 아닌 글자가 섞이면, 앞쪽의 온전한 16비트 샘플만 쓴다
+      (ADXL CSV와 같은 recover_adxl_hex_prefix). 모자란 샘플을 0으로 채우거나 지어내지 않는다.
+    - 구형 패킷(acqStatus 없음)은 통신 escape(7D5E·7D5D) 때문에 길 수 있다. 풀어서 길이가 맞으면 푼 값을 쓴다.
+      푼 값을 다시 보내면 원본과 다르므로 이것도 송신에서 뺀다.
+    - 온전한 샘플이 2개 미만이면 ValueError(그릴 수 없는 줄).
+    """
+    value = "".join(str(row.get("sensorData_hex") or row.get("sensorData") or "").split())
+    declared = str(row.get("numofsample") or "").strip()
+    try:
+        expected = int(declared) if declared else len(value) // 4
+    except ValueError:
+        expected = 0
+    if expected < 1:  # N을 믿을 수 없으면 받은 길이만큼 그린다
+        text, count, _partial = recover_adxl_hex_prefix(value, max(1, len(value) // 4))
+        return text, count, declared, f"numofsample 값 오류({declared})"
+    if len(value) > expected * 4 and not str(row.get("acqStatus") or "").strip():
+        try:
+            restored = unescape_bytes(bytes.fromhex(value))
+        except ValueError:
+            restored = b""
+        if len(restored) == expected * 2:
+            return restored.hex().upper(), expected, expected, "통신 escape를 푼 구형 패킷"
+    text, count, partial = recover_adxl_hex_prefix(value, expected)
+    return text, count, expected, (f"길이 불일치(HEX {len(value)}자, 정상 {expected * 4}자)" if partial else "")
+
+
+def load_piezo_csv(path: str, return_report=False):
     """
     vibration_comm_speed_test 계열에서 저장한 PIEZO HEX CSV를
     MQTT 송신용 PIEZO JSON template 목록으로 변환한다.
@@ -402,8 +435,15 @@ def load_piezo_csv(path: str) -> list[dict]:
     CSV의 부가 컬럼(packet_no, received_at, payload_bytes 등)은
     MQTT payload에는 포함하지 않는다. received_at·packet_no는 화면 표시용
     '_received_at'·'_packet_no' 메타로만 두고, 송신 때 replay가 뺀다.
+
+    수신기는 길이가 잘못된 패킷도 HEX CSV에 남긴다. 그런 줄 때문에 파일 전체를 거절하지 않는다.
+    - 앞부분이라도 온전하면 그 샘플만 그린다. '_partial_recovered'를 붙여 송신에서 뺀다(ADXL과 같음).
+    - 그릴 수 없는 줄(온전한 샘플 2개 미만, PIEZO가 아닌 seq)만 건너뛴다.
+    return_report=True면 (목록, {'recovered': 불완전 수, 'excluded': 건너뛴 수, 'warnings': [...]}).
     """
     templates = []
+    warnings = []
+    recovered = excluded = 0
 
     with Path(path).open("r", encoding="utf-8-sig", newline="") as f:
         reader = csv.DictReader(f)
@@ -421,70 +461,39 @@ def load_piezo_csv(path: str) -> list[dict]:
             )
 
         for row_no, row in enumerate(reader, start=2):
-            sensor_hex = str(
-                row.get("sensorData_hex")
-                or row.get("sensorData")
-                or ""
-            ).strip()
-
-            if not sensor_hex:
+            if not str(row.get("sensorData_hex") or row.get("sensorData") or "").strip():
                 continue
 
-            # 공백이 섞여 있어도 허용
-            sensor_hex = "".join(sensor_hex.split())
-
-            try:
-                raw = bytes.fromhex(sensor_hex)
-            except ValueError as e:
-                raise ValueError(
-                    f"PIEZO CSV {row_no}행 sensorData HEX 오류: {e}"
-                ) from e
-
-            if len(raw) % 2:
-                raise ValueError(
-                    f"PIEZO CSV {row_no}행 sensorData byte 길이가 홀수입니다: "
-                    f"{len(raw)} bytes"
-                )
-
-            samplerate = str(row.get("samplerate") or "25600").strip()
-            numofsample = str(row.get("numofsample") or "").strip()
-
-            if not numofsample:
-                numofsample = str(len(raw) // 2)
-
-            try:
-                expected_bytes = int(numofsample) * 2
-            except ValueError as e:
-                raise ValueError(
-                    f"PIEZO CSV {row_no}행 numofsample 값 오류: {numofsample}"
-                ) from e
-
-            if expected_bytes != len(raw):
-                raise ValueError(
-                    f"PIEZO CSV {row_no}행 길이 불일치: "
-                    f"sensorData={len(raw)} bytes, "
-                    f"numofsample={numofsample} -> {expected_bytes} bytes"
-                )
-
             seq = str(row.get("seq") or "00").strip()
-            if sensor_type_from_seq(seq) != "PIEZO":
-                raise ValueError(
-                    f"PIEZO CSV {row_no}행 seq={seq}가 PIEZO 형식이 아닙니다."
-                )
+            try:
+                if sensor_type_from_seq(seq) != "PIEZO":
+                    raise ValueError("PIEZO 형식이 아닌 seq")
+                sensor_hex, count, original, problem = _piezo_csv_samples(row)
+            except (ValueError, TypeError) as exc:
+                excluded += 1
+                warnings.append(f"PIEZO {row_no}행 seq={seq}: 그릴 수 없음({exc}) → 제외")
+                continue
 
             obj = {
                 "gwMacAddr": str(row.get("gwMacAddr") or "HALOW").strip(),
                 "dvicMacAddr": str(row.get("dvicMacAddr") or "").strip(),
                 "batteryRmin": str(row.get("batteryRmin") or "0").strip(),
                 "seq": seq,
-                "samplerate": samplerate,
-                "numofsample": numofsample,
-                "sensorData": sensor_hex.upper(),
+                "samplerate": str(row.get("samplerate") or "25600").strip(),
+                "numofsample": str(count),
+                "sensorData": sensor_hex,
                 # 화면 표시용 메타(ADXL CSV와 같음). '_'로 시작하는 키는 송신 때 replay가 뺀다.
                 # 분석 화면 패킷 정보 줄의 시각은 replay._packet_time이 이 값을 쓴다.
                 "_received_at": str(row.get("received_at") or "").strip(),
                 "_packet_no": str(row.get("packet_no") or "").strip(),
             }
+            if problem:
+                recovered += 1
+                obj["_partial_recovered"] = True
+                obj["_original_numofsample"] = original
+                # 그래프 위 정보 줄에 그대로 보인다(graph_curves._piezo_curves).
+                obj["_partial_note"] = f"⚠ {problem}: {count}/{original}샘플 표시, 송신 제외"
+                warnings.append(f"PIEZO {row_no}행 seq={seq}: {problem}, {count}/{original}샘플만 표시(송신 제외)")
 
             tick = str(row.get("tick") or "").strip()
             if tick:
@@ -494,9 +503,10 @@ def load_piezo_csv(path: str) -> list[dict]:
             templates.append(obj)
 
     if not templates:
-        raise ValueError("PIEZO CSV에서 전송 가능한 데이터 행을 찾지 못했습니다.")
+        raise ValueError("PIEZO CSV에서 그릴 수 있는 데이터 행을 찾지 못했습니다." + (f" {warnings[0]}" if warnings else ""))
 
-    return templates
+    report = {"recovered": recovered, "excluded": excluded, "warnings": warnings}
+    return (templates, report) if return_report else templates
 
 
 def load_piezo_templates(path: str) -> list[dict]:

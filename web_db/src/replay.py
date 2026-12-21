@@ -71,7 +71,10 @@ class ReplayService:
 
     def store(self, sensor, path, label=None):
         """파일에서 센서 패킷을 읽어 그 센서의 전송 목록으로 둔다."""
-        if sensor == "PIEZO":
+        report = None
+        if sensor == "PIEZO" and Path(path).suffix.lower() == ".csv":
+            items, report = gen.load_piezo_csv(path, return_report=True)
+        elif sensor == "PIEZO":
             items = gen.load_piezo_templates(path)
         elif sensor == "초음파":
             items = gen.load_ultrasonic_templates(path)
@@ -85,6 +88,12 @@ class ReplayService:
             self.index[sensor] = 0
             self.paths[sensor] = label or Path(path).name
             self.log(f"[{sensor}] {len(items)}개 패킷 로드")
+            if report and report["warnings"]:
+                self.log(f"[{sensor}] 앞부분만 표시 {report['recovered']}개(송신 제외), 건너뛴 행 {report['excluded']}개")
+                for warning in report["warnings"][:100]:
+                    self.log("[복구/제외] " + warning)
+                if len(report["warnings"]) > 100:
+                    self.log(f"오류/제외 내역 {len(report['warnings']) - 100}건 추가 (화면은 100건만 표시)")
         return len(items)
 
     def store_adxl_csv(self, paths, recover_partial=True):
@@ -269,8 +278,8 @@ class ReplayService:
         """패킷 하나를 토픽으로 보낸다. 손실 옵션이면 버릴 수 있다."""
         if self.stop_event.is_set():
             return
-        if sensor == "ADXL" and obj.get("_partial_recovered"):
-            return
+        if sensor in ("PIEZO", "ADXL") and obj.get("_partial_recovered"):
+            return  # 앞부분만 살린 패킷은 원본과 다르므로 보내지 않는다(미리보기 전용)
         if cfg["loss_on"] and random.random() * 100 < float(cfg["loss"][sensor]):
             with self.lock:
                 self.dropped += 1
@@ -300,7 +309,10 @@ class ReplayService:
             total = len(data)
             base = float(cfg["period"][sensor])
             if cfg["auto_period"].get(sensor):
-                item = next(iter(data[start].values())) if sensor == "ADXL" else data[start]
+                if sensor == "ADXL":
+                    item = next(iter(data[start].values()))
+                else:  # 앞부분만 살린 패킷은 N이 짧아 주기도 짧아지므로, 온전한 첫 패킷으로 정한다
+                    item = next((p for p in data[start:] if not p.get("_partial_recovered")), data[start])
                 auto = gen.period_ms_from_payload(item)
                 if auto > 0:
                     base = auto
@@ -356,6 +368,8 @@ class ReplayService:
         for name in active:
             if name not in self.templates:
                 raise ValueError(f"{name} 파일을 먼저 불러오세요")
+            if name == "PIEZO" and all(p.get("_partial_recovered") for p in self.templates[name][self.index[name]:]):
+                raise ValueError("고른 위치부터 보낼 수 있는 온전한 PIEZO 패킷이 없습니다(길이가 잘못된 패킷은 보내지 않습니다)")
         self.config = cfg
         self.stop_event.clear()
         self.sent = 0

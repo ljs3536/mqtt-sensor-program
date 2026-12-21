@@ -284,7 +284,8 @@ def _piezo_curves(packet, averaged, options):
         # 발생기 눈금: 시간 ms, 주파수 kHz. 모니터는 monitor_curves에서 s, Hz로 되돌린다.
         "series": {"PIEZO": {"t": time_ms, "y": wave}},
         "fft": {"PIEZO": {"f": freq / 1000.0, "y": spectrum}},
-        "info": f"PIEZO N={raw.size} Fs={fs:g} Vmax={vmax:g} Amax={amax:g} 감도={sens:g} mV/g{peak_note}",
+        "info": f"PIEZO N={raw.size} Fs={fs:g} Vmax={vmax:g} Amax={amax:g} 감도={sens:g} mV/g{peak_note}"
+                + (f" | {packet['_partial_note']}" if packet.get("_partial_note") else ""),
         "formula": detail + f" | FFT Window 보정={correction_mode} | 미리보기 전용, MQTT 원본 유지",
         "rotation": "",
         # 화면의 'Window 보정' 선택 상자 옆에 그대로 보여 줄 문구.
