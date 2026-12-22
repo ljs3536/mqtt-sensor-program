@@ -234,41 +234,6 @@ class ReplayService:
         result["load_no"] = load_no
         return result
 
-    def fft_check(self, sensor):
-        """고른 RAW가 FFT 후 IFFT로 복원되는지 검사한다."""
-        sensor = str(sensor or "")
-        if sensor == "초음파":
-            return analysis.fft_check_unavailable(
-                "초음파 H는 위상이 없는 스펙트럼이라 FFT/IFFT 검증을 할 수 없습니다."
-            )
-        with self.lock:
-            data = list(self.templates.get(sensor) or [])
-            index = int(self.index.get(sensor, 0))
-        if sensor not in ("PIEZO", "ADXL") or not data:
-            return analysis.fft_check_unavailable(
-                "선택된 RAW 데이터가 없습니다. 초음파 H는 위상이 없는 스펙트럼입니다."
-            )
-        index = max(0, min(len(data) - 1, index))
-        packet = data[index]
-        records = []
-        try:
-            if sensor == "PIEZO":
-                raw, fs = analysis.decode_wave("PIEZO", packet)
-                if raw.size >= 2 and fs > 0:
-                    records.append(("PIEZO", raw, fs))
-            else:
-                for axis in ("X", "Y", "Z"):
-                    obj = packet.get(axis) if isinstance(packet, dict) else None
-                    if not obj:
-                        continue
-                    raw, fs = analysis.decode_wave("ADXL", obj)
-                    if raw.size >= 2 and fs > 0:
-                        records.append((axis, raw, fs))
-        except (ValueError, TypeError) as exc:
-            return analysis.fft_check_unavailable(str(exc))
-        title = "{} 패킷 {}/{}".format(sensor, index + 1, len(data))
-        return analysis.fft_check_many(records, title)
-
     def _on_publish(self, *_args):
         """브로커 확인(PUBACK)이 오면 확인 횟수를 올린다."""
         with self.lock:

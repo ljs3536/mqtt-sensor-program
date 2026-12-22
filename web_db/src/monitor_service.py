@@ -539,43 +539,6 @@ class MonitorService:
                     break
         return views
 
-    def fft_check(self, device=""):
-        """고른 RAW가 FFT 후 IFFT로 복원되는지 검사한다."""
-        with self.lock:
-            names = list(self.records)
-            target = device if device in self.records else ""
-            if not target:
-                target = self.latest_device if self.latest_device in self.records else (names[-1] if names else "")
-            snapshot = {
-                axis: dict(record)
-                for axis, record in self.records.get(target, {}).items()
-            } if target else {}
-        if not snapshot:
-            return analysis.fft_check_unavailable(
-                "선택된 RAW 데이터가 없습니다. 초음파 H는 위상이 없는 스펙트럼입니다."
-            )
-        has_h = False
-        records = []
-        for axis, record in snapshot.items():
-            if record.get("kind") == "spectrum":
-                has_h = True
-                continue
-            samples = np.asarray(record.get("samples"), dtype=np.float64)
-            fs = float(record.get("fs") or 0)
-            if samples.size >= 2 and fs > 0 and samples.ndim == 1 and np.all(np.isfinite(samples)):
-                records.append((str(record.get("axis") or axis), samples, fs))
-        if not records:
-            message = (
-                "초음파 H는 위상이 없는 스펙트럼이라 FFT/IFFT 검증을 할 수 없습니다."
-                if has_h else
-                "선택된 RAW 데이터가 없습니다. 초음파 H는 위상이 없는 스펙트럼입니다."
-            )
-            return analysis.fft_check_unavailable(message)
-        result = analysis.fft_check_many(records, str(target or ""))
-        if has_h:
-            result["message"] = result["message"] + " | 초음파 H는 위상이 없어 검증에서 제외"
-        return result
-
     def _on_message(self, _client, _userdata, msg):
         """MQTT 메시지 하나를 해석한다. 한 프레임 오류로 수신을 멈추지 않는다.
 

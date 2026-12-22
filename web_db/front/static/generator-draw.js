@@ -242,7 +242,7 @@ function showPsd(preview) {
 }
 
 // 연 데이터가 있어야 쓸 수 있는 버튼. 비어 있을 때 누르면 서버에 남은 다른 데이터로 동작하므로 잠근다(db.js·csv-view.js).
-const dataButtons = ["prev", "next", "go", "fftCheck", "velocityHistory", "applySrssLimit", "start"];
+const dataButtons = ["prev", "next", "go", "velocityHistory", "applySrssLimit", "start"];
 
 /** dataButtons를 잠그거나 푼다. */
 function lockDataButtons(locked) {
@@ -263,8 +263,6 @@ function clearDraw(message) {
   });
   const label = document.getElementById("packetLabel");
   if (label) label.textContent = "- / -";
-  const check = document.getElementById("fftCheckBox");
-  if (check) check.hidden = true;
   showPsd(null);
   window._srssDevice = ""; // SRSS 한계를 이전 MAC에 저장하지 않게 하고, 다음 조회 때 그 MAC의 값을 다시 채운다
   [rawChart, fftChart].forEach((target) => {

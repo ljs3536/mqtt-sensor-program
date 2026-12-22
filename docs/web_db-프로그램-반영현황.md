@@ -53,7 +53,8 @@ O = 쓸 수 있다, X = 없다. 둘 다 O여도 값이나 화면이 다르면 �
 | RAW / FFT 그래프, 휠 확대, 축별 휠, 드래그, 전체 보기, X/Y축 고정 | O | O | Chart.js / PyQtGraph |
 | RAW/FFT 클릭 커서(같은 X 추적) | O | O | |
 | RAW Y 대칭로그(SymLog) | X | O | 5장 D-8 |
-| FFT X/Y 로그, FFT 과정 / IFFT 검증 | O | O | |
+| FFT X/Y 로그 | O | O | |
+| FFT 과정 / IFFT 검증 | X | O | 5장 D-17 |
 | Window 보정(보정 없음 / 진폭 / 에너지) | O | O | 웹은 보정계수 글자(`C=N/Σw = ×…`)를 보임(V063에는 없음) |
 | 실시간 Welch PSD, Overlap, 평균 목표, 연산 단계, 경고 줄 | O | O | 같은 값 |
 | PSD 구간 N 목록 | O | O | 프로그램 8192·4096·2048·**1025**·1024·512·256·128. 웹은 1025 대신 **전체**(1025는 프로그램 오타로 보임) |
@@ -86,7 +87,8 @@ O = 쓸 수 있다, X = 없다. 둘 다 O여도 값이나 화면이 다르면 �
 | X/Y/Z 속도 RMS 시간 이력, 축별 허용치, 값 상자 | O | O | 웹은 DB에서 연 세트도 됨(가로축 = DB 수신 시각) |
 | PIEZO 속도 RMS 시간 이력 | O | X | 웹에만 |
 | 분석 데이터 저장(CSV 4개 + `analysis_settings.json`) | O | O | 프로그램은 폴더, 웹은 ZIP 하나. 값은 같음 |
-| 필터, 단위, Window 보정, gN, SRSS, MEMS 보정 편집, 1 LSB 저장, FFT 검증 | O | O | |
+| 필터, 단위, Window 보정, gN, SRSS, MEMS 보정 편집, 1 LSB 저장 | O | O | |
+| FFT 과정 / IFFT 검증 | X | O | 5장 D-17 |
 | 회전 부품 후보(RPM, 유형, 축) | X | O | 백엔드 계산(`rotating_candidates`)만 존재, 설정 서랍 입력·출력 UI 없음 |
 | RAW Y 대칭로그 | X | O | |
 | PNG 저장 | X | O | 5장 D-10 |
@@ -128,6 +130,7 @@ O = 쓸 수 있다, X = 없다. 둘 다 O여도 값이나 화면이 다르면 �
 | D-14 | ADXL CSV를 X/Y/Z가 모인 뒤 기록 | 중 | 프로그램 방식은 빠진 축이 있는 측정이 CSV에서 사라진다. 원본을 다 남기는 지금 방식 유지를 권함 |
 | D-6 | PIEZO 실측 교정(`counts_per_g`) | 중 | 프로그램에서도 단위 목록에 'g'가 없어 그래프에 반영되지 않는 상태 |
 | D-13 | SciPy 비교 그래프 | 중 | 개발용. Docker 이미지에 SciPy가 없다 |
+| D-17 | FFT 과정 / IFFT 검증 | - | 웹에는 두지 않는다. FFT→IFFT 왕복으로 계산이 맞는지 보는 개발 확인용이라 운영 화면에 둘 필요가 없다. 확인이 필요하면 데스크톱 프로그램에서 한다 |
 | D-5 | 시리얼(COM) 수신 | 대 | 서버(Docker) PC에 USB로 꽂아야 한다. 운영 서버 용도와 맞지 않아 필요성 낮음 |
 
 ## 6. 정해야 할 것
@@ -141,7 +144,7 @@ O = 쓸 수 있다, X = 없다. 둘 다 O여도 값이나 화면이 다르면 �
 | 화면 | 읽는 함수 | escape 되돌림 |
 | --- | --- | --- |
 | 센서 수신 모니터 | `decode_piezo_samples` | O |
-| 데이터 분석 CSV, 센서 데이터 분석, FFT 검증, PSD | `graph_options.decode_wave` | **X** |
+| 데이터 분석 CSV, 센서 데이터 분석, PSD | `graph_options.decode_wave` | **X** |
 | 매시간 통계(`stat_profile.piezo_stats`) | `graph_options.decode_wave` | **X** |
 
 - escape가 홀수 번이면 바이트 수가 홀수라 `PIEZO bytes 길이는 짝수여야 합니다` 오류로 그래프가 안 뜬다. 짝수 번이면 그래프는 뜨지만 첫 escape 뒤 샘플이 모두 밀린다(알아채기 더 어렵다).

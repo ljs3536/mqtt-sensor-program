@@ -77,15 +77,6 @@ def monitor_state(device: str = "", have: str = ""):
     return monitor.state(device, have)
 
 
-@router.post("/api/monitor/fft-check")
-async def monitor_fft_check(body: dict):
-    """수신 중인 RAW의 FFT 왕복 검사를 돌려준다."""
-    try:
-        return monitor.fft_check(str(body.get("device") or ""))
-    except Exception as exc:
-        raise HTTPException(400, str(exc)) from exc
-
-
 @router.post("/api/monitor/view")
 async def monitor_view(body: dict):
     """그래프 옵션과 창 길이를 바꾸고 최신 그래프를 다시 준다."""

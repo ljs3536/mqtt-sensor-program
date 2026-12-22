@@ -142,26 +142,6 @@ document.querySelector("#query").onclick = () => command("query");
 // 그래프 MAC을 바꾸면 이전 MAC의 그래프 지문(latestKey)을 비워, 어떤 경로로든 다음 조회가 새 MAC 그래프 전체를 받게 한다.
 document.querySelector("#device").onchange = () => { graphDevice = device.value; latestKey = ""; refresh().catch(() => {}); };
 
-/**
- * 고른 RAW가 FFT 후 IFFT로 복원되는지 서버에 묻고 결과 칸을 연다.
- * 지금 그래프에 그려진 장치(drawnDevice)로 묻는다. 예전에는 '최근 수신'이면 서버가 그 순간의 최근 MAC으로 검증해
- * 그려진 뒤 다른 MAC이 들어왔으면 보이는 그래프와 다른 데이터를 검증했다. 결과 맨 앞에 검증한 MAC을 보인다.
- */
-document.querySelector("#fftCheck").onclick = async () => {
-  const target = graphDevice || drawnDevice;
-  const { response, data } = await postJson("/api/monitor/fft-check", { device: target });
-  if (response.ok && target) data.steps = [`검증한 장치: ${target}`, ...(data.steps || [])];
-  if (!response.ok) {
-    GraphView.showFftCheck(document.querySelector("#fftCheckBox"), {
-      ok: false,
-      message: data.detail || "검증 실패",
-      note: "① 입력 → ② 양측 FFT → ③ 단측 FFT | ② 복소수 FFT → ④ IFFT 복원 · 평균 제거/SRSS/물리단위 보정은 검증 제외",
-    });
-    return;
-  }
-  GraphView.showFftCheck(document.querySelector("#fftCheckBox"), data);
-};
-
 loadDefaults()
   .catch(() => {})
   .then(() => pushView())

@@ -10,8 +10,8 @@
       document.documentElement.setAttribute("data-theme", theme);
     })();
     </script>
-    <link rel="stylesheet" href="/static/style.css?v=32" />
-    <link rel="stylesheet" href="/static/theme.css?v=14" />
+    <link rel="stylesheet" href="/static/style.css?v=33" />
+    <link rel="stylesheet" href="/static/theme.css?v=15" />
   </head>
   <body class="layout-pin">
     <header>
@@ -141,29 +141,6 @@
         </details>
         <!-- PSD 결과 칸과 속도 RMS 시간 이력 창(두 분석 화면 공통) -->
         <!-- @include partials/psd-history.html -->
-        <div id="fftCheckBox" class="fft-check" hidden>
-          <div class="row">
-            <p class="fft-check-note hint"></p>
-            <button type="button" class="secondary" id="closeFftCheck">
-              검증 닫기
-            </button>
-          </div>
-          <label class="fft-check-axis-label"
-            >축
-            <select class="fft-check-axis"></select
-          ></label>
-          <pre class="fft-check-text"></pre>
-          <div class="fft-previews">
-            <div>
-              <p>② 양측 FFT</p>
-              <canvas class="two" width="520" height="110"></canvas>
-            </div>
-            <div>
-              <p>③ 단측 FFT</p>
-              <canvas class="one" width="520" height="110"></canvas>
-            </div>
-          </div>
-        </div>
         <div class="studio-charts">
           <div class="chart-card" id="rawCard">
             <h2>RAW</h2>
@@ -180,12 +157,12 @@
     <script src="/static/hammer.min.js"></script>
     <script src="/static/chartjs-plugin-zoom.min.js"></script>
     <script src="/static/api.js?v=1"></script>
-    <script src="/static/graph.js?v=18"></script>
+    <script src="/static/graph.js?v=19"></script>
     <script src="/static/filters.js?v=1"></script>
-    <script src="/static/generator-draw.js?v=9"></script>
+    <script src="/static/generator-draw.js?v=10"></script>
     <script src="/static/generator-api.js?v=3"></script>
-    <script src="/static/generator.js?v=20"></script>
-    <script src="/static/studio.js?v=8"></script>
+    <script src="/static/generator.js?v=21"></script>
+    <script src="/static/studio.js?v=9"></script>
     <script src="/static/csv-view.js?v=2"></script>
     <!-- 속도 RMS 시간 이력 창. viewOptions·move·GraphView를 쓰므로 그 스크립트들 뒤에 둔다. -->
     <script src="/static/velocity-history.js?v=8"></script>

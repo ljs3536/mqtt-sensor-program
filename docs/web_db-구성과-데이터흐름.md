@@ -90,7 +90,7 @@
 | --- | --- |
 | `api.js` | `readJson`, `postJson` |
 | `filters.js` | HPF/LPF/Notch 칸(수신 모니터·분석 화면 공용), 줄마다 실제 계산식 문구 |
-| `graph.js` | RAW/FFT 차트, 확대, 축 고정, 고정 커서(`pinCursor`), 툴팁 숫자, FFT 검증 그림 |
+| `graph.js` | RAW/FFT 차트, 확대, 축 고정, 고정 커서(`pinCursor`), 툴팁 숫자 |
 | `theme.js` | White / Gray / Dark. 나중에 만드는 차트는 `SensorTheme.watch`로 붙인다 |
 | `monitor-draw.js` | 수신 화면 그래프 옵션과 곡선 그리기, 명령 대상 MAC 정리(`normalizeManualMac`) |
 | `monitor-api.js` | `/api/monitor/state`, 명령, `/api/monitor/view`, 보내기 전 확인 창 |
@@ -295,9 +295,9 @@ python -m web_db.src.import_csv D:\20261106_100046           # 지우지 않고 
 | `POST /api/monitor/view` | 수신 그래프 옵션과 창 길이(현재 화면은 `전체` 고정)를 바꾸고 다시 그린다(서버 전체 공유) | 메모리 |
 | `POST /api/monitor/command` | `start`, `stop`(3단계), `apply`, `query`, `raw`(JSON 그대로 retain)를 `S/{MAC}`에 보낸다 | MQTT |
 | `POST /api/monitor/command/preview` | 칸 값으로 '설정 적용'이 보낼 JSON(보내지 않음) | 계산 |
-| `POST /api/monitor/fft-check`, `/logs/clear` | 수신 RAW의 FFT 왕복 검사, 로그 비우기 | 메모리 |
+| `POST /api/monitor/logs/clear` | 로그 비우기 | 메모리 |
 | `POST /api/generator/upload`, `/upload-adxl-csv` | 파일·XYZ CSV 열기 | 파일 → 메모리 |
-| `POST /api/generator/preview`, `/fft-check` | 옵션 반영 그래프(`psd.on`이면 FFT 칸이 PSD), FFT 검증 | 메모리 |
+| `POST /api/generator/preview` | 옵션 반영 그래프(`psd.on`이면 FFT 칸이 PSD) | 메모리 |
 | `POST /api/generator/velocity-history`, `/velocity-export` | 속도 RMS 시간 이력, 분석 데이터 저장(ZIP). `expected_load_no`가 지금 불러오기 번호와 다르면 409, 정상 응답에 `load_no`(ZIP은 `X-Load-No` 헤더) | 메모리 |
 | `POST /api/generator/test`, `/start`, `/stop`, `/logs/clear` · `GET /status` | 브로커 시험, 전송 시작·중지, 송신 수와 로그 | MQTT·메모리 |
 | `GET /api/analysis/defaults` · `GET·POST /srss-limit` · `POST /mems-scale`, `/mems-correction` | 그래프 기본값, SRSS 한계, 1 LSB, MEMS 보정 저장 | 파일·DB |

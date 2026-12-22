@@ -197,48 +197,6 @@ def srss_axis_power(peak, n, window):
     return float(np.sum(weights*a*a)*float(np.sum(w))**2/den)
 
 
-def fft_roundtrip_diagnostic(samples, fs, gain=None):
-    """FFT 후 IFFT가 원래 샘플을 복원하는지 검사한다."""
-    x = np.asarray(samples, dtype=np.float64)
-    fs = float(fs)
-    if x.ndim != 1 or len(x) < 2 or fs <= 0 or not np.isfinite(fs) or not np.all(np.isfinite(x)):
-        raise ValueError('유효한 RAW 샘플과 Fs가 필요합니다.')
-    n = len(x)
-    spectrum = np.fft.fft(x)
-    reconstructed = np.fft.ifft(spectrum)
-    f = np.fft.fftshift(np.fft.fftfreq(n, d=1.0/fs))
-    shifted = np.fft.fftshift(spectrum)
-    gain = float(n if gain is None else gain)
-    if not np.isfinite(gain) or gain <= 0:
-        raise ValueError('FFT 정규화 분모 오류')
-    # Single-sided amplitude derived from the same complex FFT used for IFFT.
-    # DC and (for even N) Nyquist are unique bins and are not doubled.
-    single_f = np.fft.rfftfreq(n, d=1.0/fs)
-    single_magnitude = np.abs(spectrum[:n//2+1])/gain
-    if n % 2 == 0:
-        single_magnitude[1:-1] *= 2.0
-    else:
-        single_magnitude[1:] *= 2.0
-    error = reconstructed.real - x
-    return dict(t=np.arange(n)/fs, x=x, f=f, magnitude=np.abs(shifted)/gain,
-                single_f=single_f, single_magnitude=single_magnitude,
-                real=shifted.real/gain, imag=shifted.imag/gain,
-                restored=reconstructed.real, error=error,
-                max_error=float(np.max(np.abs(error))),
-                rms_error=float(np.sqrt(np.mean(error**2))),
-                imag_error=float(np.max(np.abs(reconstructed.imag))),
-                passed=bool(np.allclose(reconstructed.real,x,rtol=1e-10,atol=1e-8)),
-                gain=gain, fs=fs, n=n)
-
-
-def fft_diagnostic_text(d, label):
-    """왕복 검사 결과를 한 줄 문장으로 만든다."""
-    return (f'{label} | N={d["n"]:,} / Fs={d["fs"]:g} Hz | '
-            f'IFFT {"PASS" if d["passed"] else "FAIL"} | '
-            f'최대 오차={d["max_error"]:.3e} Count | RMS 오차={d["rms_error"]:.3e} | '
-            f'잔류 허수={d["imag_error"]:.3e} | 양측=|FFT|/{d["gain"]:g} | 단측=2×양측 (DC/Nyquist 제외)')
-
-
 def rotating_candidates(freqs, amps, rpm, min_count=2, max_count=48):
     """Receiver-style relative harmonic matching; exploratory, not a diagnosis."""
     f=np.asarray(freqs); a=np.asarray(amps)

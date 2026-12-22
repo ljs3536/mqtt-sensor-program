@@ -92,15 +92,6 @@ async def upload_adxl_csv(
     return {"count": count, "sensor": "ADXL", "recover_partial": recover, "preview": preview}
 
 
-@router.post("/api/generator/fft-check")
-async def generator_fft_check(body: dict):
-    """파일에서 고른 패킷의 FFT 왕복 검사를 돌려준다."""
-    try:
-        return replay.fft_check(body.get("sensor"))
-    except Exception as exc:
-        raise HTTPException(400, str(exc)) from exc
-
-
 @router.post("/api/generator/preview")
 async def generator_preview_post(body: dict):
     """옵션을 반영한 파일 패킷 그래프를 돌려준다."""

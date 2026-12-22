@@ -55,7 +55,7 @@
   <div id="settingsTab" class="tab-page active">
     <h2 id="settingsTitle">PIEZO 설정</h2>
     <div id="analysis">
-      <!-- FFT·PSD·시간 이력·FFT 검증 공통 칸. 초음파(스펙트럼만)는 모두 쓰지 않아 /studio에서 숨긴다(studio.js, 2026-11-25). -->
+      <!-- FFT·PSD·시간 이력 공통 칸. 초음파(스펙트럼만)는 모두 쓰지 않아 /studio에서 숨긴다(studio.js, 2026-11-25). -->
       <div class="stack" id="commonBox">
         <!-- 발생기 v073 'Linear Averaging'과 같은 기능: 평균 개수만큼 패킷 FFT를 주파수 칸별로 더해 M으로 나눈다(graph_curves._average). -->
         <div class="pair">
@@ -138,9 +138,6 @@
             X/Y/Z 속도 RMS 시간 이력
           </button>
         </div>
-        <button type="button" class="secondary" id="fftCheck">
-          FFT 과정 / IFFT 검증
-        </button>
       </div>
       <fieldset id="piezoBox">
         <legend>PIEZO</legend>

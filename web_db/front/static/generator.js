@@ -29,21 +29,6 @@ document.querySelector("#sensor").onchange = () => {
   move(Number(document.querySelector("#index").value) || 1).catch(() => {});
 };
 
-/** 지금 패킷의 RAW가 FFT 후 복원되는지 서버에 묻고 결과 칸을 연다. */
-document.querySelector("#fftCheck").onclick = async () => {
-  const sensor = document.querySelector("#sensor").value;
-  const { response, data } = await postJson("/api/generator/fft-check", { sensor });
-  if (!response.ok) {
-    GraphView.showFftCheck(document.querySelector("#fftCheckBox"), {
-      ok: false,
-      message: data.detail || "검증 실패",
-      note: "① 입력 → ② 양측 FFT → ③ 단측 FFT | ② 복소수 FFT → ④ IFFT 복원 · 평균 제거/SRSS/물리단위 보정은 검증 제외",
-    });
-    return;
-  }
-  GraphView.showFftCheck(document.querySelector("#fftCheckBox"), data);
-};
-
 document.querySelector("#start").onclick = async () => {
   const { response, data } = await postJson("/api/generator/start", config());
   if (!response.ok) alert(data.detail || "시작 실패");

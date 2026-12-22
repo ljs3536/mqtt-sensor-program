@@ -87,7 +87,6 @@ let refreshNext = null;      // 진행 중에 예약된 재조회(Promise)
 let refreshForce = false;    // 전체 조회(reuse=false) 요청이 들어왔는지. 예약된 재조회는 이 값으로 전체/지문 조회를 고른다
 let lastLogText = null;      // 마지막으로 보인 로그 글(같으면 다시 넣지 않아 스크롤 위치가 유지된다)
 let lastDeviceSig = "";      // 그래프 장치 목록 지문(같으면 선택 상자를 다시 만들지 않는다)
-let drawnDevice = "";        // 지금 그래프에 그려진 장치 MAC(FFT 검증 대상)
 
 /**
  * 연결 상태, MAC 목록, 최신 곡선을 받아 화면에 반영한다.
@@ -184,7 +183,6 @@ async function refreshOnce(reuse) {
     // latest_same = 서버가 '화면 그래프 그대로'라고 알려 준 경우. 다시 그리지 않는다(확대 상태 등도 유지).
     if (!data.latest_same) {
       draw((data.latest || {})[shown] || {});
-      drawnDevice = (data.latest || {})[shown] ? shown : "";
     }
     latestKey = data.latest_key || "";
   }
