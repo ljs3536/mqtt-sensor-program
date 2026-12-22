@@ -219,3 +219,12 @@ PIEZO(`stat_profile.piezo_stats`)는 `graph_psd.axis_psd("PIEZO")`에 통계 기
 - 옮기는 것: `device`(이름·위치·표시·종류별 표시, 마지막 수신은 비움), `srss_limit`, `stat_profile` + `stat_profile_active`, `floor_plan`, `sensor_placement`, `site_files/`.
 - 옮기지 않는 것: `packet`, 통계, 상태 기록. MQTT 설정(`--with-mqtt`)과 `sensor_config`(`--with-sensor-config`)는 고를 때만.
 - 순서와 주의는 [운영-배포-절차.md](운영-배포-절차.md).
+
+## 9. 시험 데이터 전부 초기화
+
+`python -m web_db.src.reset_data` (미리 보기) → `--yes` (실행). 웹 서버를 멈춘 뒤 돌린다.
+
+- 지우는 것: `packet`, `measurement`, `stat_cursor`, `stat_meta`, `site_state`, `site_state_history`, `device.last_*`. 지운 표의 번호는 1부터 다시.
+- 남기는 것: 8장의 '옮기는 것'과 같다(+ `app_setting` 전체, `sensor_config`).
+- 지우기 전에 `reset_backup_YYYYMMDD_HHMMSS/sensor.sqlite`로 백업. `--drop-unnamed`(사용자 값 없는 MAC 삭제), `--move-csv`(수신 CSV를 백업 폴더로).
+- 순서와 주의는 [운영-배포-절차.md 3장](운영-배포-절차.md#3-시험-데이터-전부-초기화-두-웹-공통).

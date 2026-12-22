@@ -404,3 +404,14 @@ erDiagram
    - 학습 도중 서버가 꺼져 남은 `status = 'training'` 행을 `'failed'`로 정리한다(`_fail_orphan_training`).
    - 기본 모델 파일 복사(Docker 첫 실행)와 기본 모델 행 등록을 한다.
 3. **`UltraStatsService.start_hourly_scheduler()`:** 한 번도 집계되지 않았거나(`updated_at` 없음) 보정·계산 버전 해시(`config_hash`)가 다르면 백그라운드에서 즉시 집계한다. 이후에는 매시 정각 폴링에서 증분 집계한다.
+
+## 7. 시험 데이터 전부 초기화
+
+`python -m web_ultrasonic.src.reset_data` (미리 보기) → `--yes` (실행). 웹 서버를 멈춘 뒤 돌린다(AI 서버는 켜 둬도 된다).
+
+- 지우는 것: `packet`, `ai_infer`, `ai_model_packet`, 기본 모델 말고 `ai_model`, `ultra_stat`, `ultra_stat_cursor`, `ultra_stat_meta`, `site_state`, `site_state_history`,
+  `device.active_model_id`·`last_auto_infer_id`·`last_*`(종류 `last_sensor`는 남김), `app_setting`의 `ultra_stat_baseline.starts`(기간 일수는 남김)와 `ultra_collect_pending`.
+- 남기는 것: `device` 이름·위치·표시, 기본 모델 행과 `models/default.*`, `app_setting`의 `mqtt`·`ultrasonic_db`, `floor_plan`·`sensor_placement`·`site_files/`, `sensor_config`.
+- 만든 모델 파일(`models/`의 `default.*` 말고 전부)은 지우지 않고 백업 폴더로 옮긴다.
+- 지우기 전에 `reset_backup_YYYYMMDD_HHMMSS/sensor.sqlite`로 백업. `--drop-unnamed`, `--move-csv`.
+- 순서와 주의는 [운영-배포-절차.md 3장](운영-배포-절차.md#3-시험-데이터-전부-초기화-두-웹-공통).

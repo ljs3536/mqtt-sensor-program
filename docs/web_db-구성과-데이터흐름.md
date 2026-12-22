@@ -64,6 +64,7 @@
 | `web_db/src/csv_import.py` | `data_csv_web`의 누적 CSV를 `packet`으로 가져오기(설정 '통계 데이터' 탭) |
 | `web_db/src/import_csv.py` | CSV 폴더를 `packet`에 다시 채우기(명령줄 전용, 아래 6.2) |
 | `web_db/src/export_settings.py` | 설정만 담은 새 SQLite 만들기(명령줄, 운영 첫 배포용) |
+| `web_db/src/reset_data.py` | 시험 데이터 전부 초기화(명령줄, 설정은 남김, 운영 시작 전) |
 | `web_db/src/compact_db.py` | 기존 DB에 남은 `packet.decoded_samples` 열 지우기 + VACUUM(명령줄, 서버를 멈추고. 새 DB에는 필요 없음) |
 | `web_db/front` | HTML. `/static`은 이 폴더의 `static` |
 | `web_db/front/partials` | 여러 페이지가 같이 쓰는 HTML 조각. 분석 화면 설정 서랍 `drawer.html`, PSD 결과 칸·시간 이력 창 `psd-history.html` |
