@@ -94,9 +94,9 @@
 | `theme.js` | White / Gray / Dark. 나중에 만드는 차트는 `SensorTheme.watch`로 붙인다 |
 | `monitor-draw.js` | 수신 화면 그래프 옵션과 곡선 그리기, 명령 대상 MAC 정리(`normalizeManualMac`) |
 | `monitor-api.js` | `/api/monitor/state`, 명령, `/api/monitor/view`, 보내기 전 확인 창 |
-| `csv-view.js` | 데이터 분석 CSV: 이 화면에서 연 파일만 그리기(탭 전환 시 비움, 불러오기 번호 확인) |
+| `csv-view.js` | 데이터 분석 CSV: 이 화면에서 연 파일만 그리기(탭 전환 시 비움, 불러오기 번호 확인, 여는 중에는 그리지 않음) |
 | `monitor-json.js` | 센서 명령의 '보낼 JSON / 현재 retain' 탭 |
-| `monitor.js` | 수신 화면 버튼 연결. MQTT 연결 중 **탭이 보일 때만** 1초마다 상태를 읽는다 |
+| `monitor.js` | 수신 화면 버튼 연결. MQTT 연결 중 **탭이 보일 때만** 1초마다 상태를 읽는다(서버 응답 없음·연결 시도 중이면 5초마다, 연결 해제면 읽지 않음) |
 | `monitor-db.js` | 표시 이름 읽기·저장 |
 | `generator-draw.js` | 분석 화면 그래프 옵션·미리보기, PSD 결과 칸 |
 | `velocity-history.js` | 속도 RMS 시간 이력 창 |
@@ -298,7 +298,7 @@ python -m web_db.src.import_csv D:\20261106_100046           # 지우지 않고 
 | `POST /api/monitor/fft-check`, `/logs/clear` | 수신 RAW의 FFT 왕복 검사, 로그 비우기 | 메모리 |
 | `POST /api/generator/upload`, `/upload-adxl-csv` | 파일·XYZ CSV 열기 | 파일 → 메모리 |
 | `POST /api/generator/preview`, `/fft-check` | 옵션 반영 그래프(`psd.on`이면 FFT 칸이 PSD), FFT 검증 | 메모리 |
-| `POST /api/generator/velocity-history`, `/velocity-export` | 속도 RMS 시간 이력, 분석 데이터 저장(ZIP) | 메모리 |
+| `POST /api/generator/velocity-history`, `/velocity-export` | 속도 RMS 시간 이력, 분석 데이터 저장(ZIP). `expected_load_no`가 지금 불러오기 번호와 다르면 409, 정상 응답에 `load_no`(ZIP은 `X-Load-No` 헤더) | 메모리 |
 | `POST /api/generator/test`, `/start`, `/stop`, `/logs/clear` · `GET /status` | 브로커 시험, 전송 시작·중지, 송신 수와 로그 | MQTT·메모리 |
 | `GET /api/analysis/defaults` · `GET·POST /srss-limit` · `POST /mems-scale`, `/mems-correction` | 그래프 기본값, SRSS 한계, 1 LSB, MEMS 보정 저장 | 파일·DB |
 | `GET /api/db/devices?named=`, `/stats?mac=`, `/profile?mac=` | MAC 목록(`named=true`면 이름 있는 MAC만), 한 MAC 통계, 이름과 마지막 설정 JSON | DB |

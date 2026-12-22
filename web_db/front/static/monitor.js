@@ -1,6 +1,6 @@
 /* 수신 모니터 버튼과 서버 함수를 연결한다. */
 document.querySelector("#clearLog").onclick = () => {
-  fetch("/api/monitor/logs/clear", { method: "POST" }).then(() => refresh());
+  fetch("/api/monitor/logs/clear", { method: "POST" }).then(() => refresh()).catch(() => {});
 };
 document.querySelector("#sensor").onchange = () => {
   fillProfiles();
@@ -85,14 +85,14 @@ document.querySelector("#connect").onclick = async () => {
   });
   if (!response.ok) alert(data.detail || "연결 실패");
   else if (data.warning) alert(data.warning);
-  refresh();
+  refresh().catch(() => {});
 };
 document.querySelector("#disconnect").onclick = async () => {
   if (!confirm("수신을 끊을까요? 끊는 동안 센서 데이터가 저장되지 않고, 서버가 다시 켜져도 자동으로 연결하지 않습니다.")) return;
   const response = await fetch("/api/monitor/disconnect", { method: "POST" });
   const data = await readJson(response).catch(() => ({}));
   if (data.warning) alert(data.warning);
-  refresh();
+  refresh().catch(() => {});
 };
 document.querySelector("#analysis").addEventListener("change", () => {
   if (ready) pushView().catch((error) => alert(error.message));
@@ -139,11 +139,18 @@ document.querySelector("#stop").onclick = async () => {
 syncSensorType(false);
 document.querySelector("#apply").onclick = () => command("apply");
 document.querySelector("#query").onclick = () => command("query");
-document.querySelector("#device").onchange = () => { graphDevice = device.value; refresh(); };
+// 그래프 MAC을 바꾸면 이전 MAC의 그래프 지문(latestKey)을 비워, 어떤 경로로든 다음 조회가 새 MAC 그래프 전체를 받게 한다.
+document.querySelector("#device").onchange = () => { graphDevice = device.value; latestKey = ""; refresh().catch(() => {}); };
 
-/** 고른 RAW가 FFT 후 IFFT로 복원되는지 서버에 묻고 결과 칸을 연다. */
+/**
+ * 고른 RAW가 FFT 후 IFFT로 복원되는지 서버에 묻고 결과 칸을 연다.
+ * 지금 그래프에 그려진 장치(drawnDevice)로 묻는다. 예전에는 '최근 수신'이면 서버가 그 순간의 최근 MAC으로 검증해
+ * 그려진 뒤 다른 MAC이 들어왔으면 보이는 그래프와 다른 데이터를 검증했다. 결과 맨 앞에 검증한 MAC을 보인다.
+ */
 document.querySelector("#fftCheck").onclick = async () => {
-  const { response, data } = await postJson("/api/monitor/fft-check", { device: graphDevice });
+  const target = graphDevice || drawnDevice;
+  const { response, data } = await postJson("/api/monitor/fft-check", { device: target });
+  if (response.ok && target) data.steps = [`검증한 장치: ${target}`, ...(data.steps || [])];
   if (!response.ok) {
     GraphView.showFftCheck(document.querySelector("#fftCheckBox"), {
       ok: false,
@@ -168,14 +175,17 @@ loadDefaults()
 //   MAC 목록·개수·마지막 파형·로그를 메모리에 들고 있으므로, 탭으로 돌아오는 순간 한 번 받아 그대로 보인다.
 // - 그래프는 바뀌었을 때만 받는다(refresh(true) → 지문 비교, monitor-api.js).
 // - 앞 요청이 아직 안 끝났으면(느린 LTE) 다음 요청을 겹쳐 보내지 않는다.
-let refreshing = false;
+// - 서버가 응답하지 않으면(monitorDown) 또는 연결을 시도하는 중이면(브로커에 아직 못 붙음) 5초마다 다시 확인해,
+//   서버·브로커가 돌아오면 따라간다. '연결 해제' 상태면 지금처럼 부르지 않는다.
+let lastLiveAt = 0;
 function liveRefresh() {
-  if (refreshing || document.hidden) return;
-  refreshing = true;
-  refresh(true).catch(() => {}).finally(() => { refreshing = false; });
+  if (document.hidden) return;
+  lastLiveAt = Date.now();
+  refresh(true).catch(() => {}); // 진행 중이면 refresh가 겹쳐 보내지 않는다
 }
 setInterval(() => {
-  if (monitorLive) liveRefresh();
+  if (monitorLive && !monitorDown) liveRefresh();
+  else if ((monitorDown || monitorActive) && Date.now() - lastLiveAt >= 5000) liveRefresh();
 }, 1000);
 // 탭이 다시 보이면 연결 여부와 상관없이 한 번 바로 읽는다(숨어 있는 동안 연결·해제됐을 수도 있다).
 document.addEventListener("visibilitychange", () => {

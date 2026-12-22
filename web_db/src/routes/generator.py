@@ -10,6 +10,7 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
+from web_db.src.replay import StaleLoadError
 from web_db.src.runtime import replay
 
 router = APIRouter()
@@ -114,11 +115,18 @@ async def generator_velocity_history(body: dict):
     """속도 RMS 시간 이력. ADXL X/Y/Z(발생기 v070)와 PIEZO Vrms(2026-11-25). /generator CSV와 /studio DB 모두.
 
     본문: {"start": 시작(1부터, 생략=현재), "count": 개수(생략=끝까지), "options": 그래프 옵션,
-           "sensor": "ADXL"(기본) | "PIEZO"}. 초음파는 400(스펙트럼만 있어 계산 불가).
-    응답: graph_psd.velocity_history / piezo_velocity_history 결과(sensor, rows, skipped, limit, settings …).
+           "sensor": "ADXL"(기본) | "PIEZO", "expected_load_no": 화면이 보고 있는 불러오기 번호(생략=검사 안 함)}.
+           초음파는 400(스펙트럼만 있어 계산 불가).
+    응답: graph_psd.velocity_history / piezo_velocity_history 결과(sensor, rows, skipped, limit, settings …) + load_no.
+    expected_load_no가 지금 번호와 다르면(다른 화면이 같은 종류를 새로 열었음) 계산하지 않고 409.
     """
     try:
-        return replay.velocity_history(body.get("start"), body.get("count"), body.get("options"), body.get("sensor") or "ADXL")
+        return replay.velocity_history(
+            body.get("start"), body.get("count"), body.get("options"), body.get("sensor") or "ADXL",
+            expected_load_no=body.get("expected_load_no"),
+        )
+    except StaleLoadError as exc:
+        raise HTTPException(409, str(exc)) from exc
     except Exception as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -127,15 +135,22 @@ async def generator_velocity_history(body: dict):
 def generator_velocity_export(body: dict):
     """분석 데이터 저장(발생기 v073). 속도 RMS 시간 이력과 같은 범위·설정의 CSV 4개 + JSON을 ZIP으로 내려준다.
 
-    본문: velocity-history와 같다 {"start", "count", "options"}.
-    응답: ADXL_analysis_{시작}_{끝}.zip. 헤더 X-Export-Summary에 저장/제외 세트 수(JSON, URL 인코딩).
+    본문: velocity-history와 같다 {"start", "count", "options", "expected_load_no"}. ADXL 전용(sensor 없음).
+    응답: ADXL_analysis_{시작}_{끝}.zip. 헤더 X-Export-Summary에 저장/제외 세트 수(JSON, URL 인코딩),
+    X-Load-No에 계산에 쓴 ADXL 불러오기 번호. expected_load_no가 지금 번호와 다르면 ZIP을 만들지 않고 409.
     def(스레드 풀)다: 세트가 많으면 몇 초 걸리므로 다른 요청을 막지 않게 한다.
     ZIP은 임시 파일에 쓰고, 보낸 뒤 지운다(BackgroundTask).
     """
     handle, path = tempfile.mkstemp(prefix="adxl_analysis_", suffix=".zip")
     os.close(handle)
     try:
-        result = replay.velocity_export(path, body.get("start"), body.get("count"), body.get("options"))
+        result = replay.velocity_export(
+            path, body.get("start"), body.get("count"), body.get("options"),
+            expected_load_no=body.get("expected_load_no"),
+        )
+    except StaleLoadError as exc:
+        Path(path).unlink(missing_ok=True)
+        raise HTTPException(409, str(exc)) from exc
     except Exception as exc:
         Path(path).unlink(missing_ok=True)
         raise HTTPException(400, str(exc)) from exc
@@ -145,7 +160,7 @@ def generator_velocity_export(body: dict):
         path,
         media_type="application/zip",
         filename=name,
-        headers={"X-Export-Summary": quote(json.dumps(summary))},
+        headers={"X-Export-Summary": quote(json.dumps(summary)), "X-Load-No": str(result["load_no"])},
         background=BackgroundTask(lambda: Path(path).unlink(missing_ok=True)),
     )
 

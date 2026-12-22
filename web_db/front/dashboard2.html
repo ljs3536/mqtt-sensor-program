@@ -537,10 +537,31 @@
     pendingFocus = null;
   }
 
+  /*
+   * 기간 버튼은 누르자마자 바뀌지만, 응답은 순번(loadSeq)이 맞을 때만 그린다(빠르게 누르면 늦게 온 다른 기간 데이터가 그려졌다).
+   * 실패하면 버튼을 지금 보이는 데이터의 기간(shownPeriod)으로 되돌린다.
+   */
+  let loadSeq = 0;
+  let shownPeriod = null;
   async function load() {
-    const response = await fetch(`/api/db/dashboard?period=${encodeURIComponent(period)}`);
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.detail || "통계를 읽지 못했습니다");
+    const my = ++loadSeq;
+    const asked = period;
+    let data;
+    try {
+      const response = await fetch(`/api/db/dashboard?period=${encodeURIComponent(asked)}`);
+      data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "통계를 읽지 못했습니다");
+    } catch (error) {
+      if (my !== loadSeq) return;
+      if (shownPeriod) {
+        period = shownPeriod;
+        try { localStorage.setItem("dashboard2-period", period); } catch (_e) { /* 기억만 못 할 뿐 */ }
+        markButtons("#period", "period", period);
+      }
+      throw error;
+    }
+    if (my !== loadSeq) return;
+    shownPeriod = asked;
     paint(data);
     if (pendingFocus) {
       const card = [...board.querySelectorAll(".sensor")].find((node) => node.dataset.mac === pendingFocus);
@@ -583,14 +604,36 @@
     await loadDetail();
   }
 
+  /*
+   * 센서를 열거나 기간·묶음을 바꾸면 먼저 비우고 '불러오는 중'을 보인다. 예전에는 제목만 새 센서로 바뀌고
+   * 요약·그래프·표는 응답이 올 때까지(실패하면 계속) 이전 센서 것이 남았다. detailSeq: 늦게 온 이전 응답은 버린다.
+   */
+  let detailSeq = 0;
+  function clearDetail(message) {
+    if (detailChart) { detailChart.destroy(); detailChart = null; }
+    detail.item = null;
+    drawCards(null);
+    drawRows(null);
+    document.querySelector("#detailSum").textContent = message;
+  }
+
   async function loadDetail() {
     if (!detail) return;
+    const my = ++detailSeq;
     markButtons("#detailMetric", "metric", detail.metric);
     markButtons("#detailPeriod", "period", detail.period);
     markButtons("#detailBucket", "bucket", detail.bucket);
-    const response = await fetch(`/api/db/dashboard?period=${detail.period}&mac=${encodeURIComponent(detail.mac)}&bucket=${detail.bucket}`);
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.detail || "통계를 읽지 못했습니다");
+    clearDetail("불러오는 중…");
+    let data;
+    try {
+      const response = await fetch(`/api/db/dashboard?period=${detail.period}&mac=${encodeURIComponent(detail.mac)}&bucket=${detail.bucket}`);
+      data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "통계를 읽지 못했습니다");
+    } catch (error) {
+      if (my === detailSeq && detail) clearDetail(`통계를 읽지 못했습니다: ${error.message || "서버 응답 없음"}`);
+      return;
+    }
+    if (my !== detailSeq || !detail) return;
     detail.item = (data.items || []).find((item) => item.sensor_type === detail.kind) || null;
     detail.bucket = data.bucket;
     drawDetail();
@@ -715,6 +758,7 @@
   }
 
   function closeDetail() {
+    detailSeq += 1; // 닫은 뒤 도착한 응답은 버린다
     detailBox.hidden = true;
     if (detailChart) { detailChart.destroy(); detailChart = null; }
     detail = null;

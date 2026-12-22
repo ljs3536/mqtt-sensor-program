@@ -246,9 +246,17 @@ function escapeHtml(text) {
  * 칩 한 개 = 체크박스 · MAC · 표시 이름(있을 때) · 마지막 수신 시각 · 받은 패킷 수.
  * names는 서버 상태 응답의 {MAC: 이름}이다. 이름이 길면 말줄임표로 줄이고 전체는 마우스를 올리면 보인다.
  */
+let lastMacsSig = ""; // 칩 내용 지문. 같으면 다시 그리지 않는다(매초 다시 그리면 누르는 순간 체크가 빠질 수 있었다)
 function renderMacs(devices, arrivals, names) {
   macNames = names || {};
   const box = document.querySelector("#macs");
+  const sig = JSON.stringify((devices || []).map((mac) => {
+    const stat = (arrivals || {})[mac] || {};
+    return [mac, macNames[mac] || "", stat.last || "", stat.count || 0, selectedMacs.has(mac) ? 1 : 0];
+  }));
+  document.querySelector("#macCount").textContent = `${selectedMacs.size}개 선택`;
+  if (sig === lastMacsSig) return;
+  lastMacsSig = sig;
   box.innerHTML = (devices || []).map((mac) => {
     const stat = (arrivals || {})[mac] || {};
     const label = macNames[mac] || "";

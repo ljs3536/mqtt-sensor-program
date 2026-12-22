@@ -297,7 +297,34 @@
     });
   }
 
-  /* ---------------- 자세히 보기 모달 ---------------- */
+  /* ---------------- 자세히 보기 모달 ----------------
+   * 센서를 열거나 기간·묶음을 바꾸면 먼저 비우고 '불러오는 중'을 보인다. 예전에는 새 데이터가 올 때까지(실패하면 계속)
+   * 이전 센서의 그래프·표가 남았고, 그 상태로 '기준 다시 모으기'를 누르면 새로 연 센서에 적용됐다.
+   * 기준 버튼 두 개는 이 센서의 데이터를 받은 뒤에만 풀고, 기준 저장 요청 중(baseSaving)에도 잠근다.
+   * modalSeq: 늦게 온 이전 요청의 응답은 버린다.
+   */
+  let modalSeq = 0;
+  let baseSaving = false;
+  /** 기준 버튼 잠금: 저장 중이거나 이 센서 데이터가 없으면 잠근다. '자동 기준'은 수동 기준일 때만 푼다. */
+  function syncBaseButtons() {
+    const sensor = state.modalSensor;
+    $("baseReset").disabled = baseSaving || !sensor;
+    $("baseAuto").disabled = baseSaving || !(sensor && sensor.baseline && sensor.baseline.manual);
+  }
+  function clearModal(message) {
+    if (state.modalChart) {
+      try { state.modalChart.destroy(); } catch (_e) {}
+      state.modalChart = null;
+    }
+    state.modalSensor = null;
+    const known = state.data && (state.data.sensors || []).find((s) => s.mac === state.modalMac);
+    $("modalTitle").textContent = known ? `${known.name} (${known.mac})` : state.modalMac;
+    $("modalSub").textContent = message;
+    $("modalBase").textContent = "";
+    $("modalTableBody").innerHTML = `<tr><td colspan="15" style="text-align:center">${esc(message)}</td></tr>`;
+    syncBaseButtons();
+  }
+
   async function openModal(mac) {
     state.modalMac = mac;
     state.modalPeriod = state.period;
@@ -309,6 +336,7 @@
   }
 
   function closeModal() {
+    modalSeq += 1; // 닫은 뒤 도착한 응답은 버린다
     $("detailModal").hidden = true;
     if (state.modalChart) {
       try { state.modalChart.destroy(); } catch (_e) {}
@@ -323,25 +351,32 @@
   }
 
   async function loadModal() {
-    const qs = new URLSearchParams({ period: state.modalPeriod, mac: state.modalMac, bucket: state.modalBucket });
-    const resp = await fetch(`/api/stats/dashboard?${qs}`);
-    const data = await resp.json();
-    const sensor = (data.sensors || [])[0];
-    state.modalSensor = sensor || null;
-    if (!sensor) {
-      $("modalTitle").textContent = state.modalMac;
-      $("modalSub").textContent = "센서 정보를 찾지 못했습니다.";
-      $("modalBase").textContent = "";
-      $("modalTableBody").innerHTML = '<tr><td colspan="15" style="text-align:center">데이터 없음</td></tr>';
+    const my = ++modalSeq;
+    clearModal("불러오는 중…");
+    let data;
+    try {
+      const qs = new URLSearchParams({ period: state.modalPeriod, mac: state.modalMac, bucket: state.modalBucket });
+      const resp = await fetch(`/api/stats/dashboard?${qs}`);
+      data = await resp.json();
+      if (!resp.ok) throw new Error(data.detail || "통계 조회 실패");
+    } catch (error) {
+      if (my === modalSeq) clearModal(`통계를 읽지 못했습니다: ${error.message || "서버 응답 없음"}`);
       return;
     }
+    if (my !== modalSeq) return;
+    const sensor = (data.sensors || [])[0];
+    if (!sensor) {
+      clearModal("센서 정보를 찾지 못했습니다.");
+      return;
+    }
+    state.modalSensor = sensor;
     $("modalTitle").textContent = `${sensor.name} (${sensor.mac})`;
     const sum = sensor.summary;
     $("modalSub").textContent = sum
       ? `${sensor.location ? `${sensor.location} · ` : ""}패킷 ${sum.packet_count.toLocaleString()}건 · 피크 Leq ${fmt(sum.peak_db)} dB (Δ ${fmtDelta(sum.delta_peak_db)}) · 바닥 ${fmt(sum.floor_db)} dB · 최대 피크 ${fmt(sum.peak_db_max)} dB @ ${fmt(sum.peak_khz)} kHz`
       : "선택한 기간에 집계된 데이터가 없습니다.";
     $("modalBase").textContent = baselineText(sensor.baseline);
-    $("baseAuto").disabled = !(sensor.baseline && sensor.baseline.manual);
+    syncBaseButtons();
     renderModalChart();
     renderModalTable(sensor.series || []);
   }
@@ -413,11 +448,33 @@
   }
 
   /* ---------------- 메인 로드 & 이벤트 ---------------- */
+  /**
+   * 기간 통계를 읽어 그린다. 버튼은 누르자마자 바뀌지만, 응답은 순번(dashSeq)이 맞을 때만 그린다
+   * (빠르게 누르면 늦게 온 다른 기간 데이터가 그려졌다). 실패하면 버튼을 지금 보이는 데이터의 기간으로 되돌린다.
+   */
+  let dashSeq = 0;
+  let shownPeriod = null; // 지금 화면에 그려진 데이터의 기간
+  const markPeriod = (period) => document.querySelectorAll("#periodSeg button").forEach((b) => b.classList.toggle("active", b.dataset.period === period));
   async function loadDashboard() {
-    document.querySelectorAll("#periodSeg button").forEach((b) => b.classList.toggle("active", b.dataset.period === state.period));
-    const resp = await fetch(`/api/stats/dashboard?period=${encodeURIComponent(state.period)}`);
-    const data = await resp.json();
-    if (!resp.ok) throw new Error(data.detail || "통계 조회 실패");
+    const my = ++dashSeq;
+    const period = state.period;
+    markPeriod(period);
+    let data;
+    try {
+      const resp = await fetch(`/api/stats/dashboard?period=${encodeURIComponent(period)}`);
+      data = await resp.json();
+      if (!resp.ok) throw new Error(data.detail || "통계 조회 실패");
+    } catch (error) {
+      if (my !== dashSeq) return;
+      if (shownPeriod) {
+        state.period = shownPeriod;
+        markPeriod(shownPeriod);
+        try { localStorage.setItem(PERIOD_KEY, shownPeriod); } catch (_e) {}
+      }
+      throw error;
+    }
+    if (my !== dashSeq) return;
+    shownPeriod = period;
     state.data = data;
     const upd = data.updated_at ? `마지막 집계 ${when(data.updated_at)}` : "아직 집계 전";
     const busy = data.rebuilding ? " · 재계산 중…" : "";
@@ -483,22 +540,26 @@
   $("baseReset").onclick = async () => {
     if (!state.modalMac) return;
     if (!confirm("이 센서의 ΔdB 기준을 지금 시각부터 다시 모을까요?\n설비 수리·센서 이동 뒤처럼 '지금 상태'를 새 정상으로 볼 때 씁니다.")) return;
-    try {
-      await saveBaseline({ mac: state.modalMac, action: "reset" });
-      await Promise.all([loadModal(), loadDashboard()]);
-    } catch (err) {
-      alert(err.message);
-    }
+    await runBaseline("reset");
   };
   $("baseAuto").onclick = async () => {
     if (!state.modalMac) return;
+    await runBaseline("auto");
+  };
+  /** 기준 저장 → 창·대시보드 다시 읽기. 그동안 두 버튼을 잠가 두 번 누르기·다른 동작과 겹치기를 막는다. */
+  async function runBaseline(action) {
+    baseSaving = true;
+    syncBaseButtons();
     try {
-      await saveBaseline({ mac: state.modalMac, action: "auto" });
+      await saveBaseline({ mac: state.modalMac, action });
       await Promise.all([loadModal(), loadDashboard()]);
     } catch (err) {
       alert(err.message);
+    } finally {
+      baseSaving = false;
+      syncBaseButtons();
     }
-  };
+  }
 
   $("modalMetricSeg").addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-view]");

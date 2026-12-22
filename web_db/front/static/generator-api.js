@@ -29,6 +29,8 @@ async function uploadAdxlCsv() {
   const response = await fetch("/api/generator/upload-adxl-csv", { method: "POST", body });
   const data = await readJson(response);
   if (!response.ok) throw new Error(data.detail || "XYZ CSV 로드 실패");
+  // 데이터 분석 CSV(csv-view.js)에 방금 연 데이터의 불러오기 번호를 알린다(/studio에는 없음).
+  if (typeof uploadDone === "function") uploadDone("ADXL", data.preview && data.preview.load_no);
   document.querySelector("#sensor").value = "ADXL";
   enableSensor("ADXL");
   showPanels();
@@ -44,6 +46,7 @@ async function upload(sensor, file) {
   const response = await fetch("/api/generator/upload", { method: "POST", body });
   const data = await readJson(response);
   if (!response.ok) throw new Error(data.detail || "업로드 실패");
+  if (typeof uploadDone === "function") uploadDone(sensor, data.preview && data.preview.load_no);
   document.querySelector("#sensor").value = sensor;
   enableSensor(sensor);
   showPanels();

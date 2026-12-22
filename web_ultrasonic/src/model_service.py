@@ -1179,6 +1179,12 @@ class ModelService:
                 )
             raise ValueError(f"모델 파일이 없습니다: {ckpt.name}. 모델을 다시 만드세요")
         row = self._packet_row(packet_id)
+        # 수동 테스트에서 다른 센서 전용 모델로 추론하지 않게 막는다(공용 기본 모델은 모든 센서에 쓸 수 있다).
+        # 화면에서 센서를 빠르게 바꾸면 이전 센서의 모델 목록이 남아 이런 요청이 나갈 수 있었다.
+        if source == "manual" and model["file_key"] != DEFAULT_MODEL_KEY and model["mac"] != row["mac"]:
+            raise ValueError(
+                f"모델 '{model['name']}'은(는) 다른 센서({model['mac']})용입니다. 이 데이터의 센서({row['mac']}) 모델을 고르세요"
+            )
         result = _post_ai("/infer", {"location": model["file_key"], "sensorData": self._signal_text(row),
                                      "url": self.ai_model_dir}, INFER_TIMEOUT_S, ai_url=self.ai_url)
         score = float(result["score"])

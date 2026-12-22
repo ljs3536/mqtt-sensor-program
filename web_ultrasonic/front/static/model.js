@@ -16,7 +16,8 @@ const TRAIN_MAX = 500;   // 서버 MAX_TRAIN_PACKETS와 같다
 const COLORS = ["#2563eb", "#16a34a", "#9333ea", "#0891b2", "#ca8a04", "#db2777", "#4b5563", "#65a30d"];
 const MAIN_COLOR = "#c05b13"; // 체크하지 않은 '지금 데이터' 선 색(아래 redraw 설명)
 const lineColor = new Map();  // packet id → 지금 데이터 확인 그래프에 그린 선 색(체크 칸에도 칠함)
-const app = { tab: "data", devices: [], cache: new Map(), fresh: new Set(), stop: false, models: [], modelId: null, detail: null, testModels: [], autoInferEnabled: true };
+const app = { tab: "data", devices: [], cache: new Map(), fresh: new Set(), stop: false, models: [], modelId: null, detail: null, testModels: [], autoInferEnabled: true,
+  testing: false, testModelsLoading: false, testModelsError: "" };
 let redrawSeq = 0;
 let drawTestSeq = 0;
 
@@ -216,7 +217,8 @@ function bindLayout(tab, panel, charts, buttonHost) {
  */
 function PacketList(p, opts) {
   const el = (name) => $(p + name);
-  const list = { rows: [], page: 1, checked: new Map(), activeId: null, resultIds: [], total: 0 };
+  // seq: 조회 순번. 센서·조건을 빠르게 바꿨을 때 늦게 온 이전 조회의 목록은 버린다.
+  const list = { rows: [], page: 1, checked: new Map(), activeId: null, resultIds: [], total: 0, seq: 0 };
   const sensor = () => el("Sensor").value;
   list.sensor = sensor;
 
@@ -230,14 +232,21 @@ function PacketList(p, opts) {
   function empty(text) {
     el("Body").innerHTML = `<tr><td colspan="${opts.colspan}" class="empty">${text}</td></tr>`;
   }
+  /** 목록을 비우고 표 안에 text를 보인다(센서 없음·읽는 중·실패). 이전 센서의 줄이 남아 누르면 그 데이터가 그려지던 것을 막는다. */
+  function clearRows(text) {
+    list.rows = [];
+    list.resultIds = [];
+    list.total = 0;
+    empty(text);
+    el("Count").textContent = "총 0건";
+    el("Pages").replaceChildren();
+    syncAll();
+  }
+  list.clearRows = clearRows;
   list.search = async (page = 1) => {
+    const my = ++list.seq;
     if (!sensor()) {
-      list.rows = [];
-      list.resultIds = [];
-      empty("센서를 고르세요.");
-      el("Count").textContent = "총 0건";
-      el("Pages").replaceChildren();
-      syncAll();
+      clearRows("센서를 고르세요.");
       return;
     }
     const lo = el("ScoreMin").value, hi = el("ScoreMax").value;
@@ -251,8 +260,17 @@ function PacketList(p, opts) {
         getJson(`/api/model/packets?${params({ ids: 1 })}`),
       ]);
     } catch (error) {
-      return alert(error.message);
+      if (my !== list.seq) return;
+      // 실패하면 목록뿐 아니라 누른 줄(activeId)도 비우고, 그 줄이 그리던 그래프도 onActivate(null)로 비운다.
+      // 선택만 비우면 그래프에 보이는 데이터와 '데이터 추론' 대상이 어긋난다.
+      clearRows(`목록을 읽지 못했습니다: ${esc(error.message)}`);
+      if (list.activeId != null) {
+        list.activeId = null;
+        if (opts.onActivate) opts.onActivate(null);
+      }
+      return;
     }
+    if (my !== list.seq) return;
     list.page = data.page;
     list.rows = data.rows;
     list.total = data.total;
@@ -343,6 +361,8 @@ function PacketList(p, opts) {
     list.checked.clear();
     list.activeId = null;
     list.page = 1;
+    list.seq += 1; // 진행 중인 이전 센서 조회는 버린다
+    clearRows("불러오는 중…");
     changed();
     const handled = opts.onSensor ? opts.onSensor() : false;
     if (!handled) list.search(1);
@@ -367,11 +387,24 @@ const dList = PacketList("d", {
   rowColor: (id) => lineColor.get(id) || null,
 });
 
-/** 센서 아래 안내: 이 센서의 실시간 자동 추론 모델. */
+/**
+ * 센서 아래 안내: 이 센서의 실시간 자동 추론 모델.
+ * noteSeq: 센서를 빠르게 바꿨을 때 늦게 온 이전 센서의 안내는 버린다. 먼저 비우고, 실패하면 이유를 보인다.
+ */
+let noteSeq = 0;
 async function showSensorNote() {
+  const my = ++noteSeq;
   const mac = dList.sensor();
-  if (!mac) { $("dSensorNote").textContent = ""; return; }
-  const models = await getJson(`/api/model/models?mac=${encodeURIComponent(mac)}`).catch(() => []);
+  $("dSensorNote").textContent = "";
+  if (!mac) return;
+  let models;
+  try {
+    models = await getJson(`/api/model/models?mac=${encodeURIComponent(mac)}`);
+  } catch (error) {
+    if (my === noteSeq) $("dSensorNote").textContent = `자동 추론 모델 정보를 읽지 못했습니다: ${error.message}`;
+    return;
+  }
+  if (my !== noteSeq) return;
   const active = models.find((m) => m.is_active);
   const globalOff = app.autoInferEnabled === false ? " (전역 자동 추론 꺼짐 · 설정에서 켜기)" : "";
   $("dSensorNote").textContent = active ? `실시간 자동 추론 모델: ${active.name}${globalOff}` : `실시간 자동 추론 꺼짐(설정 > 장치)${globalOff}`;
@@ -721,20 +754,60 @@ const tList = PacketList("t", {
   onActivate: () => { drawTest(); syncTestButton(); },
   // '데이터 추론 (N건)'의 N = 체크 수(없으면 누른 1건). 부품이 체크 수를 먼저 쓰고 여기서 덮어쓴다.
   onChange: () => syncTestButton(),
-  onSensor: () => { loadTestModels(); return true; },
+  // 센서를 바꾸면 이전 센서의 테스트 그래프·판정 결과를 비운다(새 센서에 데이터가 없으면 계속 남았다).
+  onSensor: () => { clearTestResult(); drawTest(); loadTestModels(); return true; },
 });
 
+/**
+ * 추론 테스트 센서의 모델 목록을 채운다. 받는 동안은 '데이터 추론'을 잠그고, 늦게 온 이전 센서의 목록은 버린다
+ * (센서를 빠르게 바꾸면 이전 센서의 모델이 남아 다른 센서 데이터를 그 모델로 추론할 수 있었다. 서버도 막는다).
+ * 조회 중·실패 상태는 app.testModelsLoading·testModelsError에 두고, 버튼 잠금은 syncTestButton() 한 곳에서 정한다.
+ * 실패하면 빈 목록으로 삼키지 않고 이유를 보인 채 잠가 둔다(센서를 다시 고르면 다시 읽는다).
+ */
+let testModelsSeq = 0;
 async function loadTestModels(pick) {
+  const my = ++testModelsSeq;
   const mac = tList.sensor();
-  const models = mac ? await getJson(`/api/model/models?mac=${encodeURIComponent(mac)}`).catch(() => []) : [];
+  app.testModelsLoading = !!mac;
+  app.testModelsError = "";
+  app.testModels = [];
+  $("testModel").innerHTML = `<option value="">${mac ? "모델 목록 읽는 중…" : "센서를 고르세요"}</option>`;
+  // 센서를 바꾸는 동안 이전 센서의 테스트 이력이 남지 않게 먼저 비운다.
+  clearHistoryRows(mac ? "불러오는 중…" : "센서를 고르세요.");
+  syncTestButton();
+  let models = [];
+  if (mac) {
+    try {
+      models = await getJson(`/api/model/models?mac=${encodeURIComponent(mac)}`);
+    } catch (error) {
+      if (my !== testModelsSeq) return;
+      app.testModelsLoading = false;
+      app.testModelsError = `모델 목록을 읽지 못했습니다: ${error.message}`;
+      $("testModel").innerHTML = '<option value="">모델 목록 읽기 실패</option>';
+      setLine($("testStatus"), app.testModelsError, "bad");
+      // 목록 줄뿐 아니라 진행 중인 목록 조회(seq), 고른 줄(activeId), 테스트 그래프도 함께 비운다.
+      // 같은 센서에서 다시 읽다 실패하면(학습 완료 뒤·'이 모델로 테스트') 그래프에 이전 데이터가 남았다.
+      tList.seq += 1;
+      tList.clearRows(esc(app.testModelsError));
+      tList.activeId = null;
+      drawTest();
+      clearHistoryRows(app.testModelsError);
+      syncTestButton();
+      return;
+    }
+  }
+  if (my !== testModelsSeq) return;
+  app.testModelsLoading = false;
   app.testModels = models;
   const ready = models.filter((m) => m.status === "ready");
   const box = $("testModel");
-  const keep = pick != null ? String(pick) : box.value;
+  const keep = pick != null ? String(pick) : app.testModelKeep || "";
   box.innerHTML = !mac ? '<option value="">센서를 고르세요</option>'
     : !ready.length ? '<option value="">사용 가능한 모델 없음</option>'
       : ready.map((m) => `<option value="${m.id}">${m.is_default ? "[기본] " : ""}${esc(m.name)}${m.file_ok ? "" : " (파일 없음)"}${m.is_active ? " · 실시간 적용 중" : ""}</option>`).join("");
   if (ready.some((m) => String(m.id) === keep)) box.value = keep;
+  app.testModelKeep = box.value;
+  syncTestButton();
   const hist = $("histModel");
   hist.innerHTML = '<option value="">전체</option>' + models.map((m) => `<option value="${m.id}">${m.is_default ? "[기본] " : ""}${esc(m.name)}</option>`).join("");
   hist.value = box.value || "";
@@ -742,10 +815,16 @@ async function loadTestModels(pick) {
   loadHistory(1);
 }
 $("testModel").addEventListener("change", () => {
+  app.testModelKeep = $("testModel").value; // 목록을 다시 채울 때 고른 모델을 유지한다
   $("histModel").value = $("testModel").value;
   tList.search(tList.page);
   loadHistory(1);
 });
+/** 판정 결과·상태 줄을 비운다(센서를 바꿀 때). */
+function clearTestResult() {
+  $("testResult").innerHTML = "";
+  setLine($("testStatus"), "");
+}
 /** 추론 테스트 그래프 2장(위 FFT 크기 M = 모델 입력, 아래 추정 dB SPL). */
 async function drawTest() {
   const seq = ++drawTestSeq;
@@ -805,9 +884,19 @@ function testTargets() {
   if (ids.length) return ids;
   return tList.activeId ? [tList.activeId] : [];
 }
-/** 버튼의 건수를 지금 대상 수로 맞춘다(체크·줄 클릭 때마다). */
+/**
+ * '데이터 추론' 버튼과 추론 중 바꿀 수 없는 선택 상자를 지금 상태에 맞춘다(체크·줄 클릭·모델 목록 조회·추론 시작/끝마다).
+ * - 건수 = 지금 대상 수
+ * - 잠금 = 추론 중이거나, 모델 목록을 읽는 중이거나, 모델 목록 읽기에 실패했을 때
+ * - 추론 실행 중(app.testing)에는 센서·모델·이력 필터·이력 삭제를 잠가 중간에 대상이 바뀌어 화면이 꼬이지 않게 막는다.
+ */
 function syncTestButton() {
   $("tChecked").textContent = testTargets().length;
+  $("testRun").disabled = app.testing || app.testModelsLoading || !!app.testModelsError;
+  ["tSensor", "testModel", "histModel", "histAnomaly"].forEach((id) => {
+    if ($(id)) $(id).disabled = app.testing;
+  });
+  if (typeof syncHistChecks === "function") syncHistChecks();
 }
 
 $("testRun").onclick = async () => {
@@ -821,20 +910,24 @@ $("testRun").onclick = async () => {
 
 /** 1건: 판정·점수·임계치 막대를 크게 보인다. 그래프도 그 데이터로 맞춘다. */
 async function runSingle(modelId, packetId) {
-  $("testRun").disabled = true;
+  const mac = tList.sensor();
+  app.testing = true;
+  syncTestButton();
   setLine($("testStatus"), "추론 중…", "busy");
   try {
     if (tList.activeId !== packetId) tList.activate(packetId);
     const r = await runOne(modelId, packetId);
+    if (tList.sensor() !== mac) return;
     setLine($("testStatus"), "");
     $("testResult").innerHTML = `<span class="verdict-big ${r.anomaly ? "verdict bad" : "verdict ok"}">${r.anomaly ? "이상" : "정상"}</span>
       &nbsp;점수 <b>${fmt(r.score)}</b> / 임계치 ${fmt(r.threshold)} · ${esc(r.model_name)} · 데이터 ${when(r.received_at)}
       ${meterHtml(r.score, r.threshold)}`;
     await afterTest();
   } catch (error) {
-    setLine($("testStatus"), error.message, "bad");
+    if (tList.sensor() === mac) setLine($("testStatus"), error.message, "bad");
   } finally {
-    $("testRun").disabled = false;
+    app.testing = false;
+    syncTestButton(); // 그 사이 센서를 바꿔 모델 목록을 읽는 중이면 잠긴 채로 둔다
   }
 }
 
@@ -843,13 +936,15 @@ async function runBatch(modelId, ids) {
   if (ids.length > BATCH_MAX) return alert(`한 번에 ${BATCH_MAX}건까지 추론합니다. 지금 ${ids.length}건 체크.`);
   const model = app.testModels.find((m) => m.id === modelId);
   if (!confirm(`'${model ? model.name : modelId}'(으)로 체크한 ${ids.length}건을 추론합니다. 진행할까요?`)) return;
+  const mac = tList.sensor();
   app.stop = false;
-  $("testRun").disabled = true;
+  app.testing = true;
+  syncTestButton();
   $("testStop").hidden = false;
   const scores = [];
   let bad = 0, failed = 0, threshold = null, lastError = "";
   try {
-    for (let i = 0; i < ids.length && !app.stop; i++) {
+    for (let i = 0; i < ids.length && !app.stop && tList.sensor() === mac; i++) {
       setLine($("testStatus"), `추론 중… ${i + 1} / ${ids.length}`, "busy");
       try {
         const r = await runOne(modelId, ids[i]);
@@ -862,6 +957,7 @@ async function runBatch(modelId, ids) {
         if (failed >= 3 && !scores.length) break; // 처음부터 계속 실패(AI 서버 꺼짐 등)하면 멈춘다
       }
     }
+    if (tList.sensor() !== mac) return;
     const done = scores.length;
     setLine($("testStatus"), app.stop ? "중지했습니다." : failed ? `실패 ${failed}건: ${lastError}` : "", app.stop || failed ? "bad" : "");
     $("testResult").innerHTML = `<span class="verdict-big">${done}건 중 <span class="verdict ${bad ? "bad" : "ok"}">이상 ${bad}건</span></span>
@@ -870,7 +966,8 @@ async function runBatch(modelId, ids) {
       <div class="chart-note">아래 테스트 이력에 노란 줄로 보입니다.</div>`;
     await afterTest();
   } finally {
-    $("testRun").disabled = false;
+    app.testing = false;
+    syncTestButton();
     $("testStop").hidden = true;
   }
 }
@@ -881,17 +978,29 @@ $("testStop").onclick = () => { app.stop = true; };
  * 테스트 이력: 수동 기록만. 체크 = 삭제 대상(지금 페이지 기준, 페이지를 넘기면 비운다).
  * 삭제는 POST /api/model/history/delete — 서버가 source='manual'만 지운다(실시간 결과는 그대로).
  */
-const hist = { page: 1, total: 0, checked: new Set(), rows: [] };
+const hist = { page: 1, total: 0, checked: new Set(), rows: [], seq: 0 }; // seq: 늦게 온 이전 조회는 버린다
 function syncHistChecks() {
   const ids = hist.rows.map((r) => r.id);
   const on = ids.filter((id) => hist.checked.has(id)).length;
   $("histAll").checked = ids.length > 0 && on === ids.length;
   $("histAll").indeterminate = on > 0 && on < ids.length;
   $("histChecked").textContent = hist.checked.size;
-  $("histDeleteChecked").disabled = !hist.checked.size;
-  $("histDeleteAll").disabled = !hist.total;
+  $("histDeleteChecked").disabled = app.testing || !hist.checked.size;
+  $("histDeleteAll").disabled = app.testing || !hist.total;
+}
+/** 테스트 이력 표·선택·쪽수를 비우고 안내 문구를 보인다(센서 변경·모델 조회 실패·센서 없음). */
+function clearHistoryRows(message) {
+  hist.seq += 1;
+  hist.checked.clear();
+  hist.rows = [];
+  hist.total = 0;
+  $("historyBody").innerHTML = `<tr><td colspan="7" class="empty">${esc(message)}</td></tr>`;
+  $("historyCount").textContent = "0건";
+  $("historyPages").replaceChildren();
+  syncHistChecks();
 }
 async function loadHistory(page = 1) {
+  const my = ++hist.seq;
   const mac = tList.sensor();
   hist.checked.clear();
   if (!mac) {
@@ -908,9 +1017,17 @@ async function loadHistory(page = 1) {
   try {
     data = await getJson(`/api/model/history?${params}`);
   } catch (error) {
+    if (my !== hist.seq) return;
+    // 실패하면 이전 이력을 지운다(그 줄의 체크로 다른 센서 기록을 지우지 않게).
+    hist.rows = [];
+    hist.total = 0;
     $("historyBody").innerHTML = `<tr><td colspan="7" class="empty">${esc(error.message)}</td></tr>`;
+    $("historyCount").textContent = "0건";
+    $("historyPages").replaceChildren();
+    syncHistChecks();
     return;
   }
+  if (my !== hist.seq) return;
   hist.page = data.page;
   hist.total = data.total;
   hist.rows = data.rows;
@@ -979,6 +1096,8 @@ async function goTest(mac, modelId) {
     tList.checked.clear();
     tList.activeId = null;
     tList.changed();
+    clearTestResult();
+    drawTest();
   }
   await loadTestModels(modelId);
 }

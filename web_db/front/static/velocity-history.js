@@ -16,6 +16,10 @@
  *    장치 SRSS 한계(설정 화면)와 따로다. 값은 브라우저(localStorage 'velocity-axis-limits')에 기억.
  * 7. (발생기 v073) 분석 데이터 저장: POST /api/generator/velocity-export → ZIP(CSV 4개 + JSON) 내려받기.
  * 8. 툴팁: 점 근처에 세트·packet_no·수신 시각과 그 세트의 X/Y/Z·SRSS·SRSS 한계·축별 한계를 한 번에.
+ * 9. 데이터 확인: 서버는 종류마다 마지막에 연 데이터 하나만 기억하고 다른 화면·브라우저와 함께 쓴다.
+ *    계산·저장 요청에 지금 그래프의 불러오기 번호(expected_load_no)를 실어 보내고, 서버는 번호가 다르면 409로 거부한다.
+ *    409이거나 응답의 load_no(ZIP은 X-Load-No 헤더)가 다르면 표·그래프를 비우고 다시 조회(파일 선택)하라고 안내한다.
+ *    번호: /studio는 dbShown.load(db.js), /generator는 csvLoaded[종류].load(csv-view.js).
  *
  * 필요한 전역: postJson(api.js), GraphView(graph.js), viewOptions·num(generator-draw.js),
  * move(generator-api.js). 테마 색은 theme.js의 SensorTheme.watch로 입힌다.
@@ -353,10 +357,62 @@
     startBox.value = data.start;
   }
 
+  /**
+   * 지금 메인 그래프가 보고 있는 sensor 데이터의 불러오기 번호.
+   * 돌려주는 값: { ok: true, load: 번호(모르면 null → 서버가 검사 안 함) } 또는 { ok: false, message }.
+   * velocity-history.js는 /studio(db.js)와 /generator(csv-view.js)가 함께 쓰므로 typeof로 어느 화면인지 가른다.
+   */
+  function expectedLoad(sensor) {
+    if (typeof dbShown !== "undefined") {
+      if (!dbShown || dbShown.sensor !== sensor) return { ok: false, message: "MAC을 고르고 '조회'를 먼저 누르세요." };
+      return { ok: true, load: dbShown.load };
+    }
+    if (typeof csvLoaded !== "undefined") {
+      const loaded = csvLoaded[sensor];
+      if (!loaded) return { ok: false, message: `${sensor} 파일을 먼저 선택하세요.` };
+      if (loaded.uploading) return { ok: false, message: "파일을 여는 중입니다. 끝난 뒤 다시 시도하세요." };
+      return { ok: true, load: loaded.load };
+    }
+    return { ok: true, load: null };
+  }
+  const STALE_TEXT = "다른 화면에서 데이터를 새로 열었습니다. 다시 조회(파일 선택)하세요.";
+  /** 표·그래프·제외 목록을 비우고 안내를 보인다(보고 있던 데이터가 아니게 됐거나 계산할 데이터가 없을 때). */
+  function clearHistory(message) {
+    lastData = null;
+    tableBody.innerHTML = "";
+    skipCount.textContent = "0";
+    skipList.innerHTML = "";
+    if (plot) {
+      plot.data.datasets = [];
+      plot.update("none");
+    }
+    note.textContent = message;
+  }
+  /** 응답이 보고 있던 데이터의 것인지. 409이거나 번호가 다르면 비우고 false. */
+  function sameLoad(response, expected, gotLoad) {
+    const stale = response.status === 409
+      || (response.ok && expected != null && gotLoad != null && Number(gotLoad) !== Number(expected));
+    if (stale) clearHistory(STALE_TEXT);
+    return !stale;
+  }
+
+  const runButton = document.getElementById("historyRun");
+  const exportButton = document.getElementById("historyExport");
+  function setBusy(on) {
+    busy = on;
+    if (runButton) runButton.disabled = on;
+    if (exportButton) exportButton.disabled = on;
+  }
+
   /** 지금 입력값과 서랍 설정으로 서버에 다시 계산을 요청한다. 계산 중에는 겹쳐 보내지 않는다. */
   async function run() {
     if (busy) return;
-    busy = true;
+    const expected = expectedLoad(modalSensor);
+    if (!expected.ok) {
+      clearHistory(expected.message);
+      return;
+    }
+    setBusy(true);
     note.textContent = "계산 중…";
     try {
       const count = countBox.value.trim();
@@ -365,13 +421,15 @@
         count: count ? num(count, null) : null,
         options: viewOptions(),
         sensor: modalSensor,
+        expected_load_no: expected.load,
       });
+      if (!sameLoad(response, expected.load, data.load_no)) return;
       if (!response.ok) throw new Error(data.detail || "시간 이력 계산 실패");
       render(data);
     } catch (error) {
-      note.textContent = "오류: " + error.message;
+      clearHistory("오류: " + error.message);
     } finally {
-      busy = false;
+      setBusy(false);
     }
   }
 
@@ -385,12 +443,18 @@
     startBox.value = (current && current.value) || "1";
     modalSensor = currentSensor() === "PIEZO" ? "PIEZO" : "ADXL";
     syncModal(modalSensor);
-    // 다른 센서로 그렸던 이전 결과는 비운다(PIEZO ↔ MEMS를 오가며 열 때 옛 표가 잠깐 보이지 않게).
-    tableBody.innerHTML = "";
     modal.hidden = false;
+    // 이전 계산·저장이 아직 진행 중이면(저장 중 창을 닫았다 다시 연 경우) 새로 계산하지 않고 안내만 한다.
+    // 예전에는 표를 비우고 '계산 중…'을 보인 뒤 run()이 바로 끝나 그 글자에서 멈췄다.
+    if (busy) {
+      clearHistory("이전 계산·저장이 진행 중입니다. 끝나면 '다시 계산'을 누르세요.");
+      return;
+    }
+    // 이전 센서·데이터의 그래프·표·제외 목록을 먼저 비운다(계산 중·실패 시 옛 결과가 남지 않게).
+    clearHistory("계산 중…");
     run();
   };
-  document.getElementById("historyRun").onclick = run;
+  if (runButton) runButton.onclick = run;
   document.getElementById("historyReset").onclick = () => {
     if (plot && typeof plot.resetZoom === "function") plot.resetZoom();
   };
@@ -400,12 +464,16 @@
    * 분석 데이터 저장(발생기 v073). 지금 시작 세트·세트 수와 서랍 설정으로 서버가 ZIP을 만든다.
    * 데스크톱은 폴더를 골라 파일 5개를 쓰지만, 웹은 ZIP 하나를 내려받는다(안의 파일 이름·열은 같다).
    */
-  const exportButton = document.getElementById("historyExport");
   if (exportButton) {
     exportButton.onclick = async () => {
       if (busy) return;
-      busy = true;
-      exportButton.disabled = true;
+      // ZIP 저장은 ADXL 전용이다. 서버도 load_no["ADXL"]과 비교한다.
+      const expected = expectedLoad("ADXL");
+      if (!expected.ok) {
+        clearHistory(expected.message);
+        return;
+      }
+      setBusy(true);
       note.textContent = "분석 데이터 계산·압축 중… (세트가 많으면 몇 초 걸립니다)";
       try {
         const count = countBox.value.trim();
@@ -416,8 +484,11 @@
             start: num(startBox.value, 1),
             count: count ? num(count, null) : null,
             options: viewOptions(),
+            expected_load_no: expected.load,
           }),
         });
+        // ZIP은 응답이 파일 자체라 번호는 X-Load-No 헤더로 온다. 다르면 내려받지 않는다.
+        if (!sameLoad(response, expected.load, response.headers.get("X-Load-No"))) return;
         if (!response.ok) {
           const data = await response.json().catch(() => ({}));
           throw new Error(data.detail || "분석 데이터 저장 실패");
@@ -446,8 +517,7 @@
       } catch (error) {
         note.textContent = "오류: " + error.message;
       } finally {
-        busy = false;
-        exportButton.disabled = false;
+        setBusy(false);
       }
     };
   }

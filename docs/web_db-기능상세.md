@@ -210,6 +210,10 @@ SRSS   = √(P_X + P_Y + P_Z)
 - 축이 빠진 세트, 수신 시각이 없는 세트, PSD 구간이 부족한 세트는 `제외 세트`에 사유와 함께 남는다.
 - 축별 허용치(X/Y/Z 한계값 + 표시 체크)는 화면 전용이고 브라우저에 기억한다.
 - **분석 데이터 저장(ZIP)**: 지금 범위·설정으로 `acceleration_time_history.csv`, `averaged_acceleration_psd.csv`, `averaged_velocity_psd.csv`, `velocity_rms_history.csv`, `analysis_settings.json`(`POST /api/generator/velocity-export`, `analysis_export.py`). 파일 이름·열 순서·값이 v073과 같다.
+- **보고 있는 데이터 확인:** 시간 이력과 ZIP 저장은 서버가 기억하는 분석 데이터로 계산한다. 화면은 지금 그래프의 불러오기 번호(`expected_load_no`, `/studio`는 `dbShown.load`, `/generator`는 `csvLoaded[종류].load`)를 함께 보낸다.
+  - 서버는 계산 전에 지금 `load_no`와 비교해 다르면 `409`로 거부한다. 시간 이력은 `load_no[sensor]`, ZIP 저장은 ADXL 전용이라 `load_no["ADXL"]`과 비교한다. 번호 없이 온 요청은 검사하지 않는다.
+  - 정상 응답에도 계산에 쓴 번호를 싣는다(시간 이력은 본문 `load_no`, ZIP은 `X-Load-No` 헤더).
+  - 화면은 `409`이거나 번호가 다르면 표·그래프를 비우고 다시 조회(파일 선택)하라고 알린다. ZIP은 내려받지 않는다.
 
 **'PIEZO 속도 RMS 시간 이력'**(`graph_psd.piezo_velocity_history`): 패킷마다 PSD로 Vrms 한 선. 서랍 환산 값이라 통계 값과 다를 수 있어 한계선·축별 허용치·분석 데이터 저장은 없다. MEMS·PIEZO 모두 서랍의 FFT HPF가 꺼져 있으면 '통계(HPF 10 Hz·LPF 1000 Hz)와 다를 수 있음' 경고를 붙인다. 속도는 가속도÷(2πf)라 저주파가 값을 크게 키운다.
 
@@ -307,6 +311,7 @@ SRSS   = √(P_X + P_Y + P_Z)
 | 응답 압축 | `GZipMiddleware(minimum_size=1000)` | 화면·JS·JSON 약 1/3~1/5 |
 | 그래프는 바뀌었을 때만 | `/api/monitor/state`가 그래프의 MD5 지문(`latest_key`)을 보낸다. 1초 자동 갱신은 `have=지문`을 보내고, 같으면 그래프를 빼고 보낸다(`latest_same`). 버튼·장치 선택·옵션 변경은 늘 전체를 받는다 | 새 패킷이 없을 때 1회 약 1.3~1.7KB |
 | 탭이 숨으면 멈춤 | `document.hidden`이면 부르지 않고, 다시 보이면 바로 한 번 읽는다(수신 모니터·센서 현황) | 다른 탭·최소화 동안 0 |
+| 연결 해제면 멈춤 | 수신 모니터는 연결 중에만 1초마다 읽는다. '연결 해제' 상태에서는 부르지 않고, 서버 응답 없음·브로커 연결 시도 중일 때만 5초마다 확인한다 | 연결 해제 동안 0 |
 | Chart.js 늦게 받기 | 센서 현황의 간단 통계 창은 처음 열 때만 Chart.js를 받는다 | 센서 현황을 여는 것만으로는 받지 않음 |
 
 서버의 MQTT 수신은 서버 안쪽 통신이라 LTE와 관계없고 브라우저와 상관없이 계속된다.

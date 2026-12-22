@@ -702,7 +702,13 @@ $("manualMac").addEventListener("input", showRetain);
 showSendJson();
 showRetain();
 
-/* ---------------- 표시 이름 ---------------- */
+/* ---------------- 표시 이름 ----------------
+ * nameFor: 이름 칸이 어느 MAC의 값인지. 목록이 바뀌어 선택 MAC이 넘어갔는데 이름 칸이 이전 MAC 값이면
+ * 그대로 저장할 때 이전 이름이 다른 MAC에 들어갔다. 저장 전에 선택 MAC과 비교한다.
+ * nameSeq: 이름 조회 순번. MAC을 빠르게 바꿨을 때 늦게 온 이전 MAC의 이름은 버린다.
+ */
+let nameFor = "";
+let nameSeq = 0;
 function refreshNameMacs() {
   const current = $("nameMac").value;
   const values = [...document.querySelectorAll("#macs input")].map((input) => input.value).filter(Boolean);
@@ -715,22 +721,29 @@ function refreshNameMacs() {
     ? values.map((mac) => `<option value="${escapeHtml(mac)}">${escapeHtml(macNames[mac] ? `${mac} · ${macNames[mac]}` : mac)}</option>`).join("")
     : '<option value="">MAC 없음</option>';
   if (values.includes(current)) $("nameMac").value = current;
+  // 이전 MAC이 목록에서 빠져 선택이 바뀌었으면 그 MAC의 이름을 다시 읽는다.
+  if ($("nameMac").value !== current) loadName();
 }
 async function loadName() {
+  const my = ++nameSeq;
+  const mac = $("nameMac").value;
   $("nameStatus").textContent = "";
-  if (!$("nameMac").value) {
-    $("deviceName").value = "";
-    return;
-  }
+  // 읽는 동안·실패했을 때 이전 MAC의 이름이 남지 않게 먼저 비운다.
+  $("deviceName").value = "";
+  nameFor = "";
+  if (!mac) return;
   try {
-    const response = await fetch(`/api/db/profile?mac=${encodeURIComponent($("nameMac").value)}`);
+    const response = await fetch(`/api/db/profile?mac=${encodeURIComponent(mac)}`);
     const data = await readJson(response).catch(() => ({}));
+    if (my !== nameSeq) return;
     if (!response.ok) {
       $("nameStatus").textContent = data.detail || "이름 조회 실패";
       return;
     }
     $("deviceName").value = data.display_name || "";
+    nameFor = mac;
   } catch (error) {
+    if (my !== nameSeq) return;
     $("nameStatus").textContent = `이름 조회 실패: ${error.message || "서버 응답 없음"}`;
   }
 }
@@ -738,6 +751,11 @@ $("nameMac").addEventListener("change", () => loadName());
 $("saveDeviceName").onclick = async () => {
   refreshNameMacs();
   if (!$("nameMac").value) return alert("이름을 저장할 MAC을 선택하세요.");
+  if (nameFor !== $("nameMac").value) {
+    // 이름 칸이 지금 MAC의 값이 아니다(목록이 바뀌어 대상이 넘어갔거나 아직 읽는 중). 저장하지 않고 다시 읽는다.
+    loadName();
+    return alert(`대상 MAC이 ${$("nameMac").value}(으)로 바뀌어 이름을 다시 읽었습니다. 이름을 확인한 뒤 다시 저장하세요.`);
+  }
   try {
     const { response, data } = await postJson("/api/db/device-name", { mac: $("nameMac").value, display_name: $("deviceName").value.trim() });
     if (!response.ok) return alert(data.detail || "이름 저장 실패");

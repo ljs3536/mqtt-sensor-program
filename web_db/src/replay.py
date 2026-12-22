@@ -17,6 +17,28 @@ from web_db.src.mqtt_util import mqtt_client
 from web_db.src.view_pack import _pack_curves
 
 
+class StaleLoadError(ValueError):
+    """화면이 보고 있는 데이터(expected_load_no)와 서버가 기억하는 데이터(load_no)가 다를 때.
+
+    다른 화면·브라우저가 같은 종류를 새로 열었다는 뜻이다. 라우트는 이것만 409로 돌려준다(다른 오류는 400).
+    """
+
+
+def _check_load_no(current, expected, sensor):
+    """expected가 있으면 current와 비교해 다르면 StaleLoadError. 없으면(이전 화면·직접 호출) 검사를 건너뛴다."""
+    if expected is None or expected == "":
+        return
+    try:
+        expected = int(expected)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"expected_load_no가 숫자가 아닙니다: {expected!r}") from exc
+    if expected != current:
+        raise StaleLoadError(
+            f"다른 화면에서 {sensor} 데이터를 새로 열었습니다(보고 있던 번호 {expected}, 지금 번호 {current}). "
+            "다시 조회(파일 선택)하세요."
+        )
+
+
 class ReplayService:
     """파일에 있는 패킷을 고른 위치부터 MQTT로 반복 송신한다.
 
@@ -148,8 +170,11 @@ class ReplayService:
         packed["load_no"] = load_no
         return packed
 
-    def velocity_history(self, start=None, count=None, options=None, sensor="ADXL"):
+    def velocity_history(self, start=None, count=None, options=None, sensor="ADXL", expected_load_no=None):
         """불러온 데이터로 속도 RMS 시간 이력을 만든다.
+
+        expected_load_no: 화면이 보고 있는 데이터의 불러오기 번호. 지금 load_no[sensor]와 다르면 계산 전에
+        StaleLoadError(라우트에서 409)로 거부한다. 없으면 검사하지 않는다. 결과에 계산에 쓴 load_no를 싣는다.
 
         sensor 'ADXL'(기본): X/Y/Z 세트마다(graph_psd.velocity_history). 'PIEZO'(2026-11-25): 패킷마다 Vrms
         (graph_psd.piezo_velocity_history). 초음파는 스펙트럼만 있어 계산할 수 없다(ValueError).
@@ -161,6 +186,8 @@ class ReplayService:
         if sensor == "초음파":
             raise ValueError("초음파 H는 스펙트럼만 있어 속도 RMS 시간 이력을 계산할 수 없습니다.")
         with self.lock:
+            load_no = self.load_no.get(sensor, 0)
+            _check_load_no(load_no, expected_load_no, sensor)
             packets = list(self.templates.get(sensor) or [])
             current = self.index.get(sensor, 0)
             if options is not None:
@@ -177,14 +204,19 @@ class ReplayService:
             f"[{sensor} RMS 시간 이력] {result['start']}번부터 {result['count']}{unit} 분석, "
             f"성공 {len(result['rows'])}{unit} / 제외 {len(result['skipped'])}{unit}"
         )
+        result["load_no"] = load_no
         return result
 
-    def velocity_export(self, target, start=None, count=None, options=None):
+    def velocity_export(self, target, start=None, count=None, options=None, expected_load_no=None):
         """불러온 ADXL 세트의 분석 데이터를 target에 ZIP으로 쓴다(발생기 v073 '분석 데이터 저장', analysis_export).
 
         인자는 velocity_history와 같다. 템플릿 목록만 복사해 잠금을 풀고 계산한다.
+        ADXL 전용이라 expected_load_no는 load_no["ADXL"]과 비교한다(다르면 ZIP을 만들기 전에 StaleLoadError).
+        결과에 계산에 쓴 load_no를 싣는다(라우트가 X-Load-No 헤더로 보낸다).
         """
         with self.lock:
+            load_no = self.load_no.get("ADXL", 0)
+            _check_load_no(load_no, expected_load_no, "ADXL")
             packets = list(self.templates.get("ADXL") or [])
             current = self.index.get("ADXL", 0)
             if options is not None:
@@ -199,6 +231,7 @@ class ReplayService:
             f"[분석 데이터 저장] {result['start']}~{result['end']}세트, "
             f"저장 {result['good']}세트 / 제외 {len(result['skipped'])}세트"
         )
+        result["load_no"] = load_no
         return result
 
     def fft_check(self, sensor):

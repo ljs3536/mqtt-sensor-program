@@ -64,9 +64,13 @@
     if (state.devices.some((d) => d.mac === keep)) box.value = keep;
   }
 
+  let modelsSeq = 0; // 센서 필터를 빠르게 바꿨을 때 늦게 온 이전 센서의 모델 목록은 버린다
   async function loadModels() {
+    const my = ++modelsSeq;
     const mac = $("mmSensor").value;
-    state.models = await getJson(`/api/model/models${mac ? `?mac=${encodeURIComponent(mac)}` : ""}`).catch(() => []);
+    const models = await getJson(`/api/model/models${mac ? `?mac=${encodeURIComponent(mac)}` : ""}`).catch(() => []);
+    if (my !== modelsSeq) return;
+    state.models = models;
     if (!state.models.some((m) => m.id === state.modelId)) state.modelId = (state.models[0] || {}).id ?? null;
     $("mmCount").textContent = `${state.models.length}건`;
     const body = $("mmBody");
@@ -88,9 +92,22 @@
     await loadDetail();
   }
 
+  /*
+   * 모델 상세. detailSeq: 모델 A를 누르고 바로 B를 누르면 A의 상세가 늦게 와서 B 자리에 보일 수 있었다.
+   * 늦게 온 이전 요청의 응답은 버린다. 다른 모델로 바꿀 때는 먼저 비우고 '불러오는 중'을 보인다
+   * (학습 중 3초 갱신처럼 같은 모델을 다시 읽을 때는 깜빡이지 않게 그대로 둔다).
+   */
+  let detailSeq = 0;
   async function loadDetail() {
+    const my = ++detailSeq;
     result("");
     clearTimeout(trainingTimer);
+    if (state.modelId && (!state.detail || state.detail.id !== state.modelId)) {
+      state.detail = null;
+      $("mmEmpty").textContent = "불러오는 중…";
+      $("mmEmpty").hidden = false;
+      $("mmDetail").hidden = true;
+    }
     if (!state.modelId) {
       state.detail = null;
       $("mmEmpty").textContent = "모델 목록에서 모델을 고르세요.";
@@ -106,12 +123,16 @@
         // 진행 정보(경과·예상 시간)는 학습 상태 API가 준다.
         const p = await getJson(`/api/model/train/${state.modelId}`).catch(() => null);
         m.job = p && p.job;
-      } else if (wasTraining) {
+      }
+      if (my !== detailSeq) return;
+      if (m.status !== "training" && wasTraining) {
         state.detail = m;
         await loadModels(); // 학습이 끝났다: 목록의 상태 칸도 바꾼다
         return;
       }
     } catch (error) {
+      if (my !== detailSeq) return;
+      state.detail = null;
       $("mmEmpty").textContent = error.message;
       $("mmEmpty").hidden = false;
       $("mmDetail").hidden = true;

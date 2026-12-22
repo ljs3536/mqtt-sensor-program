@@ -6,6 +6,7 @@
  * 화면이 바뀔 일이 없다. 연결·해제·로그 지우기·장치 선택·그래프 옵션 변경은 각자 refresh를 부른다.
  */
 let monitorLive = false;
+let monitorActive = false; // 서버가 수신 연결을 유지하려는 중(브로커에 아직 못 붙었어도 true)
 
 /*
  * 연결 정보 표시(2026-11-19). 서버의 수신 연결은 하나뿐이고, 설정 화면의 자동 연결로 붙었을 수도 있다.
@@ -72,19 +73,80 @@ async function fillSavedMqtt() {
  */
 let latestKey = "";
 
+/*
+ * 상태 조회는 한 번에 하나만 보낸다.
+ * - 1초 갱신과 직접 부르는 갱신(그래프 장치 변경·그래프 옵션·연결·이름 저장)이 겹치면, 늦게 온 앞 응답이
+ *   방금 바꾼 그래프 장치 위에 이전 장치의 그래프를 그렸다. 진행 중에 전체 갱신을 부르면 끝난 뒤 한 번 더 부른다.
+ * - REFRESH_TIMEOUT_MS 안에 응답이 없으면 끊고 '서버 응답 없음'을 보인다(예전에는 CONNECTED가 그대로 남았다).
+ *   monitorDown이 true인 동안 monitor.js가 5초마다 다시 확인한다.
+ */
+const REFRESH_TIMEOUT_MS = 4000;
+let monitorDown = false;     // 마지막 조회가 실패했는지
+let refreshRun = null;       // 진행 중인 조회(Promise)
+let refreshNext = null;      // 진행 중에 예약된 재조회(Promise)
+let refreshForce = false;    // 전체 조회(reuse=false) 요청이 들어왔는지. 예약된 재조회는 이 값으로 전체/지문 조회를 고른다
+let lastLogText = null;      // 마지막으로 보인 로그 글(같으면 다시 넣지 않아 스크롤 위치가 유지된다)
+let lastDeviceSig = "";      // 그래프 장치 목록 지문(같으면 선택 상자를 다시 만들지 않는다)
+let drawnDevice = "";        // 지금 그래프에 그려진 장치 MAC(FFT 검증 대상)
+
 /**
  * 연결 상태, MAC 목록, 최신 곡선을 받아 화면에 반영한다.
  * reuse=true(1초 자동 갱신·탭 복귀)면 지금 그래프의 지문을 보내 바뀌지 않은 그래프는 받지 않는다.
- * 버튼·장치 선택·그래프 옵션 변경 등 직접 부를 때는 기본값 false라 늘 그래프 전체를 받아 다시 그린다
- * (화면에서만 바뀌는 옵션도 확실히 다시 그리기 위해).
+ * 버튼·장치 선택·그래프 옵션 변경 등 직접 부를 때는 기본값 false라 늘 그래프 전체를 받아 다시 그린다.
+ * 조회는 한 번에 하나만 보낸다.
+ * - 진행 중에 자동 갱신(reuse=true)이 오면 그 조회를 함께 기다린다.
+ * - 진행 중에 직접 호출(reuse=false)이 오면 refreshForce를 세우고, 끝난 뒤 한 번 더 보낸다.
+ *   예약된 재조회는 refreshForce를 보고 전체 조회로 나가므로 MAC·옵션 변경이 지문 조회에 묻히지 않는다.
  */
-async function refresh(reuse = false) {
+function refresh(reuse = false) {
+  if (!reuse) refreshForce = true;
+  if (!refreshRun) {
+    const full = refreshForce;
+    refreshForce = false;
+    refreshRun = refreshOnce(!full).finally(() => { refreshRun = null; });
+    return refreshRun;
+  }
+  if (reuse) return refreshRun;
+  if (!refreshNext) {
+    refreshNext = refreshRun.catch(() => {}).then(() => {
+      refreshNext = null;
+      return refresh(!refreshForce);
+    });
+  }
+  return refreshNext;
+}
+
+/** 서버가 응답하지 않을 때 상태 칸. */
+function showMonitorDown() {
+  const linkStatus = document.querySelector("#linkStatus");
+  linkStatus.className = "pill off";
+  linkStatus.textContent = "서버 응답 없음";
+  linkStatus.title = "웹 서버가 응답하지 않습니다. 5초마다 다시 확인합니다.";
+}
+
+async function refreshOnce(reuse) {
+  const asked = graphDevice; // 이 요청을 보낼 때의 그래프 장치
   const params = new URLSearchParams();
   if (graphDevice) params.set("device", graphDevice);
   if (reuse && latestKey) params.set("have", latestKey);
   const query = params.toString() ? `?${params}` : "";
-  const data = await (await fetch(`/api/monitor/state${query}`)).json();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REFRESH_TIMEOUT_MS);
+  let data;
+  try {
+    const response = await fetch(`/api/monitor/state${query}`, { signal: controller.signal, cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    data = await response.json();
+  } catch (error) {
+    monitorDown = true;
+    showMonitorDown();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+  monitorDown = false;
   monitorLive = !!data.connected;
+  monitorActive = !!data.active;
   profiles = data.profiles || profiles;
   if (!document.querySelector("#profile").options.length) {
     fillProfiles();
@@ -94,24 +156,39 @@ async function refresh(reuse = false) {
   csvInfo.textContent = data.csv_dir
     ? `저장 폴더: ${data.csv_dir}`
     : "CSV 체크 시 연결 중 수신 데이터를 바로 저장합니다. HEX와 decoded CSV를 저장 폴더에 나눕니다.";
-  log.textContent = (data.logs || []).join("\n");
+  // 로그: 글이 바뀔 때만 넣는다. 맨 아래(32px 안)를 보고 있었을 때만 맨 아래로 내린다(위로 올려 읽는 중이면 그대로).
   const logBox = document.querySelector("#log");
-  if (logBox) logBox.scrollTop = logBox.scrollHeight;
-  window._monitorDevice = graphDevice || data.latest_device || "";
+  const nextLog = (data.logs || []).join("\n");
+  if (nextLog !== lastLogText) {
+    const atBottom = lastLogText === null || logBox.scrollHeight - logBox.scrollTop - logBox.clientHeight < 32;
+    lastLogText = nextLog;
+    logBox.textContent = nextLog;
+    if (atBottom) logBox.scrollTop = logBox.scrollHeight;
+  }
   renderMacs(data.devices || [], data.arrivals || {}, data.names || {});
+  // 그래프 장치 선택 상자: 목록이 바뀔 때만 다시 만든다(매초 다시 만들면 열어 둔 상자가 닫혔다).
   const box = document.querySelector("#device");
   const devices = data.graph_devices || Object.keys(data.latest || {});
-  const previous = box.value;
-  box.innerHTML = `<option value="">최근 수신</option>` + devices.map((id) => `<option>${id}</option>`).join("");
-  if (previous && devices.includes(previous)) box.value = previous;
-  else box.value = "";
+  const deviceSig = JSON.stringify(devices);
+  if (deviceSig !== lastDeviceSig) {
+    lastDeviceSig = deviceSig;
+    const previous = box.value;
+    box.innerHTML = `<option value="">최근 수신</option>` + devices.map((id) => `<option>${escapeHtml(id)}</option>`).join("");
+    box.value = previous && devices.includes(previous) ? previous : "";
+  }
   graphDevice = box.value;
-  const shown = box.value || data.latest_device || "";
-  // latest_same = 서버가 '화면 그래프 그대로'라고 알려 준 경우. 다시 그리지 않는다(확대 상태 등도 유지).
-  if (!data.latest_same) draw((data.latest || {})[shown] || {});
-  latestKey = data.latest_key || "";
-  // 명령 대상이 MAC 하나면 '현재 retain' 탭에 그 MAC의 S/{MAC} 설정(2026-11-27, monitor-json.js).
-  // 전에는 이 값이 '전송 JSON' 칸을 1초마다 덮어써 방금 보낸 JSON과 섞여 보였다.
+  // 응답을 기다리는 사이 그래프 장치를 바꿨으면 이 응답의 그래프는 이전 장치 것이다. 그리지 않는다(바꾼 쪽이 다시 부른다).
+  if (graphDevice === asked) {
+    const shown = graphDevice || data.latest_device || "";
+    window._monitorDevice = shown;
+    // latest_same = 서버가 '화면 그래프 그대로'라고 알려 준 경우. 다시 그리지 않는다(확대 상태 등도 유지).
+    if (!data.latest_same) {
+      draw((data.latest || {})[shown] || {});
+      drawnDevice = (data.latest || {})[shown] ? shown : "";
+    }
+    latestKey = data.latest_key || "";
+  }
+  // 명령 대상이 MAC 하나면 '현재 retain' 탭에 그 MAC의 S/{MAC} 설정(monitor-json.js).
   MonitorJson.update(data);
 }
 
