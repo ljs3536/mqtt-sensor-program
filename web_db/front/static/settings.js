@@ -342,7 +342,9 @@ function paintCsvImport(data) {
     const types = Object.entries(r.by_type || {}).map(([kind, n]) => `${kind} ${n}`).join(", ");
     const extra = [r.duplicates ? `이미 있어 건너뜀 ${r.duplicates}` : "", r.skipped ? `읽지 못한 줄 ${r.skipped}` : ""]
       .filter(Boolean).join(" · ");
-    result.textContent = `${r.message}${range} 읽은 줄 ${r.rows}(${types}) · 넣음 ${r.saved}${extra ? " · " + extra : ""} · ${r.seconds}초`;
+    // 가져오기는 통계를 만들지 않는다. 새로 넣은 것이 있으면 다시 계산하라는 안내를 결과 끝에 붙인다(화면 안내문 대신).
+    const next = r.saved ? " · 통계를 만들려면 위 '지금 기준으로 다시 계산'을 누르세요." : "";
+    result.textContent = `${r.message}${range} 읽은 줄 ${r.rows}(${types}) · 넣음 ${r.saved}${extra ? " · " + extra : ""} · ${r.seconds}초${next}`;
     result.title = [`수신 저장이 기다린 최대 시간 약 ${r.max_lock_ms} ms(묶음 ${r.chunks}번)`, ...(r.skipped_examples || [])].join(String.fromCharCode(10));
   } else {
     result.textContent = "";

@@ -10,7 +10,7 @@
         document.documentElement.setAttribute("data-theme", theme);
       })();
     </script>
-    <link rel="stylesheet" href="/static/style.css?v=36" />
+    <link rel="stylesheet" href="/static/style.css?v=38" />
     <link rel="stylesheet" href="/static/theme.css?v=17" />
   </head>
   <body>
@@ -36,7 +36,8 @@
             <label>Broker<input id="host" value="127.0.0.1" /></label>
             <label>Port<input id="port" class="w-port" value="1883" /></label>
             <label
-              >구독 Topic(s)<input id="topic" class="w-topic" value="V/#,D/#"
+              ><span>구독 Topic(s) <span class="help-tip" tabindex="0" role="img" aria-label="구독 Topic 안내" data-tip="콤마로 여러 개 지정합니다 (예: V/#,D/#)&#10;설정 Topic S/# 는 자동으로 함께 구독합니다">?</span></span
+              ><input id="topic" class="w-topic" value="V/#,D/#"
             /></label>
             <!-- 구독 QoS(수신기 V057과 같음, 기본 1). 현재 설정 조회도 이 QoS. 설정 적용·START·STOP은 늘 QoS 1 -->
             <label
@@ -66,14 +67,7 @@
         </div>
         <div class="conn-notes">
           <p id="connInfo" class="hint conn-info"></p>
-          <p class="hint">
-            구독 Topic은 콤마로 여러 개 지정 · 설정 Topic S/# 는 자동으로 함께
-            구독
-          </p>
-          <p id="csvInfo" class="hint">
-            CSV 체크 시 연결 중 수신 데이터를 data_csv_web 에 저장합니다(DB에는
-            항상 저장).
-          </p>
+          <p id="csvInfo" class="hint">CSV 체크 시 CSV로도 저장(DB에는 항상 저장)</p>
         </div>
       </section>
 
@@ -433,7 +427,10 @@
           수신기의 '연산 결과 CSV 자동 저장'은 아직 넣지 않았다(DB 저장 방식 논의 중, docs/web_db-프로그램-반영현황.md 2장).
         -->
         <fieldset class="psd-live">
-          <legend>실시간 Welch PSD · 새 패킷 자동 분석</legend>
+          <legend>
+            실시간 Welch PSD · 새 패킷 자동 분석
+            <span class="help-tip" tabindex="0" role="img" aria-label="PSD 구간 안내" data-tip="구간 N이 패킷 샘플 수보다 크면 패킷 전체를 한 구간으로 씁니다&#10;저장 CSV와 수신 HEX는 그대로입니다">?</span>
+          </legend>
           <div class="row">
             <label class="check"
               ><input id="monPsdOn" type="checkbox" /><span
@@ -471,10 +468,6 @@
                 value="30"
             /></label>
           </div>
-          <p class="hint">
-            구간 N이 패킷 샘플 수보다 크면 패킷 전체를 한 구간으로 씁니다. 저장
-            CSV와 수신 HEX는 그대로입니다.
-          </p>
         </fieldset>
         <p id="formula" class="formula"></p>
       </details>
@@ -482,11 +475,9 @@
       <section class="card">
         <div class="graph-head">
           <div>
-            <p class="hint">
-              휠: X·Y 확대 · 왼쪽 버튼 유지 + 휠: X축만 · 오른쪽 버튼 유지 + 휠:
-              Y축만 · 왼쪽 드래그: 이동 · 오른쪽 클릭: 메뉴
-            </p>
             <div class="row">
+              <!-- 그래프 조작 안내: 마우스를 올리거나 초점을 주면 보인다(style.css .help-tip) -->
+              <span class="help-tip" tabindex="0" role="img" aria-label="그래프 조작 방법" data-tip="휠: X·Y 확대&#10;왼쪽 버튼 누른 채 휠: X축만&#10;오른쪽 버튼 누른 채 휠: Y축만&#10;왼쪽 드래그: 이동&#10;곡선 클릭: 값 고정(빈 곳 클릭: 해제)&#10;오른쪽 클릭: 메뉴">?</span>
               <label
                 >그래프 장치<select id="device">
                   <option value="">최근 수신</option>
@@ -572,8 +563,8 @@
     <script src="/static/graph.js?v=19"></script>
     <script src="/static/filters.js?v=1"></script>
     <script src="/static/monitor-draw.js?v=11"></script>
-    <script src="/static/monitor-api.js?v=16"></script>
-    <script src="/static/monitor-json.js?v=3"></script>
+    <script src="/static/monitor-api.js?v=17"></script>
+    <script src="/static/monitor-json.js?v=4"></script>
     <script src="/static/monitor.js?v=28"></script>
     <script src="/static/monitor-db.js?v=6"></script>
     <script src="/static/theme.js?v=4"></script>

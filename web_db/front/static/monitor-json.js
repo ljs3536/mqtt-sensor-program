@@ -146,7 +146,7 @@ const MonitorJson = (() => {
     const compact = JSON.stringify(value);
     const warnings = [];
     if (String(value.SENSORTYPE ?? "").trim() === "0") {
-      warnings.push("· SENSORTYPE 0(정지)이 들어 있습니다. STOP 버튼은 3단계(STOP → retain 삭제 → normal)로 보내지만, 여기서는 이 JSON을 한 번만 보냅니다.");
+      warnings.push("· SENSORTYPE 0(정지) 포함: STOP 버튼과 달리 이 JSON을 한 번만 보냅니다.");
     }
     const numbers = Object.entries(value).filter(([, item]) => typeof item === "number").map(([key]) => key);
     if (numbers.length) warnings.push(`· 숫자 값이 있습니다(${numbers.join(", ")}). 기존 명령은 모두 글자("4")로 보냅니다. 적힌 그대로 숫자로 보냅니다.`);

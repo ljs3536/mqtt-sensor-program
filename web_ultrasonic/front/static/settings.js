@@ -43,9 +43,11 @@ async function loadAutoInferStatus() {
     defaultThresholdInput.value = Number(def.threshold);
   }
   if (autoInferNote) {
+    // 짧게: 모델 폴더 위치는 마우스를 올리면(title) 보인다.
     autoInferNote.textContent = def.file_ok
-      ? `이름이 등록된 초음파 센서만 실시간 자동 추론을 수행합니다. 전용 모델을 고르지 않으면 기본 모델(default)로 동작합니다. (모델 폴더: ${def.model_dir || ""})`
-      : `이름이 등록된 초음파 센서만 실시간 자동 추론을 수행합니다. 기본 모델을 쓰려면 ${def.model_dir || "web_ultrasonic/models"} 폴더에 default.ckpt 와 default_prototype.npy 를 넣어 주세요.`;
+      ? "이름이 등록된 센서만 자동 추론합니다. 전용 모델이 없으면 기본 모델을 씁니다."
+      : "이름이 등록된 센서만 자동 추론합니다. 기본 모델 파일(default.ckpt·default_prototype.npy)이 없습니다.";
+    autoInferNote.title = `모델 폴더: ${def.model_dir || "web_ultrasonic/models"}`;
   }
 }
 

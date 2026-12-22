@@ -9,7 +9,7 @@
       document.documentElement.setAttribute("data-theme", theme);
     })();
   </script>
-  <link rel="stylesheet" href="/static/style.css?v=33">
+  <link rel="stylesheet" href="/static/style.css?v=35">
   <link rel="stylesheet" href="/static/theme.css?v=15">
   <style>
     /*
@@ -251,7 +251,7 @@
     <div class="modal-sum" id="detailSum"></div>
     <div class="modal-canvas"><canvas id="detailChart"></canvas></div>
     <div class="modal-hint">
-      <span>그래프를 좌우로 끌면 그 구간을 확대합니다. 점에 마우스를 올리면 값이 보입니다.</span>
+      <span class="help-tip up" tabindex="0" role="img" aria-label="그래프 조작 방법" data-tip="좌우로 끌기: 그 구간 확대&#10;점에 마우스 올리기: 값 보기">?</span>
       <button type="button" class="ghost" id="detailReset">확대 원래대로</button>
     </div>
     <div class="rows-head"><h4 id="rowsTitle">시간별 통계</h4><small id="rowsNote"></small></div>

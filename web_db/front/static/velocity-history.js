@@ -66,14 +66,16 @@
     set("historyStartText", `시작 ${unit}`);
     set("historyCountText", `${unit} 수`);
     set("historySkipText", `제외 ${unit}`);
-    set(
-      "historyHelp",
-      piezo
-        ? "패킷마다 PSD를 따로 구해(패킷끼리 평균하지 않음) Vrms = √(Σ Pv×Δf). PSD 구간 N·Overlap·목표 구간과 " +
-            "PIEZO 창·필터·환산(Vmax·Amax·감도)은 서랍 값을 씁니다. PIEZO는 판정 기준이 없어 한계선이 없습니다. 표의 줄을 누르면 그 패킷으로 이동합니다."
-        : "세트마다 PSD를 따로 구해(세트끼리 평균하지 않음) vRMS = √(Σ Pv×Δf), SRSS = √(X²+Y²+Z²). " +
-            "PSD 구간 N·Overlap·목표 구간과 MEMS 창·필터·보정은 서랍 값을 씁니다. 표의 줄을 누르면 그 세트로 이동합니다.",
-    );
+    // 계산 방법은 제목 옆 '?' 아이콘(마우스를 올리면 보임)에 넣는다. 줄바꿈 = 상자 안 줄바꿈.
+    const help = document.getElementById("historyHelp");
+    if (help) {
+      help.dataset.tip = (piezo
+        ? ["패킷마다 PSD를 따로 구합니다(패킷끼리 평균하지 않음)", "Vrms = √(Σ Pv×Δf)",
+            "PSD 구간 N·Overlap·목표 구간, PIEZO 창·필터·환산(Vmax·Amax·감도)은 서랍 값", "PIEZO는 판정 기준이 없어 한계선이 없습니다",
+            "표의 줄을 누르면 그 패킷으로 이동합니다"]
+        : ["세트마다 PSD를 따로 구합니다(세트끼리 평균하지 않음)", "vRMS = √(Σ Pv×Δf), SRSS = √(X²+Y²+Z²)",
+            "PSD 구간 N·Overlap·목표 구간, MEMS 창·필터·보정은 서랍 값", "표의 줄을 누르면 그 세트로 이동합니다"]).join("\n");
+    }
     const head = document.getElementById("historyHead");
     if (head) {
       const names = piezo
@@ -320,7 +322,7 @@
     } catch (_error) {
       return "";
     }
-    return " · 주의: 서랍의 FFT HPF가 꺼져 있어 저주파가 속도를 크게 키웁니다(통계는 HPF 10 Hz·LPF 1000 Hz). 통계와 비교하려면 FFT HPF·LPF를 켜세요.";
+    return " · 주의: FFT HPF가 꺼져 있어 통계(HPF 10 Hz·LPF 1000 Hz)와 값이 다릅니다.";
   }
 
   /** PIEZO 결과: Vrms 한 선, 한계선 없음, 표는 패킷·packet_no·수신 시각·Vrms. */

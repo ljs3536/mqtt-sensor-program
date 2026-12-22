@@ -10,8 +10,8 @@
         document.documentElement.setAttribute("data-theme", theme);
       })();
     </script>
-    <link rel="stylesheet" href="/static/style.css?v=41" />
-    <link rel="stylesheet" href="/static/theme.css?v=18" />
+    <link rel="stylesheet" href="/static/style.css?v=43" />
+    <link rel="stylesheet" href="/static/theme.css?v=19" />
     <!--
       초음파 진단모델(/model). 2026-12-02 탭 2개(데이터 확인 / 추론 테스트). 주소 끝 #data · #infer.
       모델 관리(이름·실시간 적용·임계치·삭제)는 설정 > 진단모델 탭(/settings#models, static/model-manage.js)으로 옮겼다.
@@ -1022,11 +1022,16 @@
                   >체크한 데이터 겹쳐 그리기</span
                 ></label
               >
+              <!-- 그래프 조작 안내: 마우스를 올리거나 초점을 주면 보인다(style.css .help-tip) -->
+              <span
+                class="help-tip"
+                tabindex="0"
+                role="img"
+                aria-label="그래프 조작 방법"
+                data-tip="휠: X·Y 확대&#10;왼쪽 버튼 누른 채 휠: X축만&#10;오른쪽 버튼 누른 채 휠: Y축만&#10;왼쪽 드래그: 이동&#10;곡선 클릭: 값 고정(빈 곳 클릭: 해제)&#10;오른쪽 클릭: 메뉴"
+                >?</span
+              >
             </div>
-            <p class="chart-note">
-              휠: X·Y 확대 · 왼쪽 버튼 유지 + 휠: X축만 · 오른쪽 버튼 유지 + 휠:
-              Y축만 · 왼쪽 드래그: 이동 · 왼쪽 클릭: 값 고정 · 오른쪽 클릭: 메뉴
-            </p>
             <p class="chart-note" id="packetInfo">
               수신 목록에서 데이터를 고르세요.
             </p>
@@ -1222,9 +1227,7 @@
                 </div>
                 <div id="tPages" class="pagination"></div>
                 <p class="chart-note">
-                  '테스트' 칸은 아래에서 고른 모델로 한 마지막 테스트
-                  결과입니다. 테스트 결과는 센서 현황·실시간 결과에 반영되지
-                  않습니다.
+                  테스트 결과는 센서 현황·실시간 결과에 반영되지 않습니다.
                 </p>
               </section>
             </div>
@@ -1235,8 +1238,13 @@
                   <option value="">센서를 고르세요</option>
                 </select>
                 <span class="spacer"></span>
-                <!-- 데이터 추론 하나로(2026-12-02): 체크한 데이터가 있으면 그것 전부, 없으면 목록에서 누른 1건. -->
-                <button type="button" class="go" id="testRun" title="체크한 데이터(없으면 누른 1건)를 추론합니다">
+                <!-- 데이터 추론: 체크한 데이터만 대상. 줄을 누르면 그래프로 보이기만 하고 대상은 아니다. -->
+                <button
+                  type="button"
+                  class="go"
+                  id="testRun"
+                  title="체크한 데이터를 추론합니다"
+                >
                   데이터 추론 (<span id="tChecked">0</span>건)
                 </button>
                 <button type="button" class="stop" id="testStop" hidden>
@@ -1246,9 +1254,7 @@
               <p class="result-line" id="testStatus" style="margin: 0"></p>
               <div class="result-box" id="testResult">
                 <span class="chart-note"
-                  >목록에서 데이터를 하나 누르거나 여러 건 체크한 뒤 '데이터
-                  추론'을 누르세요. 체크한 것이 있으면 체크한 데이터를 모두
-                  추론합니다.</span
+                  >추론할 데이터를 체크한 뒤 '데이터 추론'을 누르세요.</span
                 >
               </div>
               <!-- 그래프 2장(데이터 확인과 같음): 위 = FFT 크기 M(센서 원본, 모델 입력), 아래 = 추정 dB SPL -->
@@ -1287,11 +1293,21 @@
                 </select></label
               >
               <!-- 테스트 이력 삭제(2026-12-02): 수동 기록만 지운다. 실시간(auto) 결과는 서버에서 막는다. -->
-              <button type="button" class="stop" id="histDeleteChecked" disabled>
-                고른 이력 삭제 (<span id="histChecked">0</span>건)
+              <button
+                type="button"
+                class="stop"
+                id="histDeleteChecked"
+                disabled
+              >
+                선택 삭제 (<span id="histChecked">0</span>건)
               </button>
-              <button type="button" class="stop" id="histDeleteAll" title="지금 센서와 위 모델·판정 조건에 맞는 테스트 이력을 모두 지웁니다">
-                조건에 맞는 이력 모두 삭제
+              <button
+                type="button"
+                class="stop"
+                id="histDeleteAll"
+                title="지금 센서와 위 모델·판정 조건에 맞는 테스트 이력을 모두 지웁니다"
+              >
+                전체 삭제
               </button>
             </div>
             <div class="table-wrap">
@@ -1308,7 +1324,12 @@
                 <thead>
                   <tr>
                     <th>
-                      <input type="checkbox" id="histAll" aria-label="이 페이지 이력 전체 선택" title="이 페이지 이력 전체 선택" />
+                      <input
+                        type="checkbox"
+                        id="histAll"
+                        aria-label="이 페이지 이력 전체 선택"
+                        title="이 페이지 이력 전체 선택"
+                      />
                     </th>
                     <th>테스트 시각</th>
                     <th>모델</th>
@@ -1326,11 +1347,6 @@
               </table>
             </div>
             <div id="historyPages" class="pagination"></div>
-            <p class="chart-note">
-              수동 테스트 기록만 보입니다. 줄을 누르면 위 그래프에 그 데이터를
-              그립니다. 노란 줄은 방금 테스트한 결과입니다. 삭제는 테스트
-              기록만 지우고, 실시간 자동 추론 결과는 그대로 둡니다.
-            </p>
           </section>
         </div>
       </section>
@@ -1339,7 +1355,10 @@
     <!-- 모델 생성 모달(데이터 확인 '이 데이터로 모델 만들기') -->
     <dialog class="train-dialog" id="trainDialog" aria-labelledby="trainTitle">
       <div class="dlg-head">
-        <h2 id="trainTitle">모델 만들기</h2>
+        <h2>
+          <span id="trainTitle">모델 만들기</span>
+          <span class="help-tip" tabindex="0" role="img" aria-label="모델 만들기 안내" data-tip="입력은 FFT 크기 M 320점(센서 원본)입니다&#10;학습 시간은 데이터 수가 아니라 반복·Support·Query·필터에 따라 늘어납니다&#10;여러 날에 걸친 정상 데이터를 고를수록 임계치가 안정적입니다&#10;임계치는 설정 > 진단모델에서 바꿀 수 있습니다">?</span>
+        </h2>
         <button
           type="button"
           class="secondary"
@@ -1386,30 +1405,27 @@
             <label for="epochs">반복</label
             ><input id="epochs" type="number" value="20" min="1" />
           </div>
-          <p class="chart-note">
-            입력은 FFT 크기 M 320점(센서 원본)입니다. 학습 시간은 데이터 수가
-            아니라 반복·Support·Query·필터에 따라 늘어납니다.
-          </p>
         </details>
         <!-- 예상 학습 시간(2026-12-04). 값을 바꿀 때마다 다시 계산. 제한 시간을 넘으면 생성 버튼이 꺼진다. -->
-        <p class="chart-note train-estimate" id="trainEstimate" style="margin: 0"></p>
-        <p class="chart-note" style="margin: 0">
-          학습은 AI 서버에서 뒤에서 돕니다. 창을 닫아도 계속되고, 끝나면 결과
-          창이 다시 열립니다. 한 번에 1개만 학습합니다. 고른 데이터 중 일부(20%,
-          4~50건)는 학습에 쓰지 않고 검증용으로 떼어, 그 점수로 임계치를 정합니다(최소
-          5건). 여러 날에 걸친 정상 데이터를 고를수록 임계치가 안정적이고, 설정 >
-          진단모델에서 바꿀 수 있습니다.
-        </p>
+        <p
+          class="chart-note train-estimate"
+          id="trainEstimate"
+          style="margin: 0"
+        ></p>
         <!-- 진행 막대: 경과 ÷ 예상 시간(AI 서버가 진행률을 주지 않아 예상 시간 기준, 끝나기 전에는 95%에서 멈춤) -->
         <div class="train-progress" id="trainProgress" hidden>
-          <div class="train-progress-bar"><span id="trainProgressFill"></span></div>
+          <div class="train-progress-bar">
+            <span id="trainProgressFill"></span>
+          </div>
         </div>
         <p class="result-line" id="trainResult" style="margin: 0"></p>
         <div class="dlg-done" id="trainDone" hidden></div>
       </div>
       <div class="dlg-foot" id="trainFoot">
         <button type="button" class="secondary" id="trainCancel">취소</button>
-        <button type="button" class="stop" id="trainStop" hidden>학습 중지</button>
+        <button type="button" class="stop" id="trainStop" hidden>
+          학습 중지
+        </button>
         <button type="button" class="go" id="trainButton">모델 생성</button>
       </div>
       <div class="dlg-foot" id="trainAfter" hidden>
@@ -1425,9 +1441,9 @@
     <script src="/static/hammer.min.js"></script>
     <script src="/static/chartjs-plugin-zoom.min.js"></script>
     <script src="/static/api.js?v=1"></script>
-    <script src="/static/graph.js?v=21"></script>
+    <script src="/static/graph.js?v=22"></script>
     <script src="/static/theme.js?v=5"></script>
     <script src="/static/ultrasonic-db.js?v=5"></script>
-    <script src="/static/model.js?v=26"></script>
+    <script src="/static/model.js?v=29"></script>
   </body>
 </html>

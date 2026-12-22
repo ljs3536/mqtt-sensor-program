@@ -776,7 +776,6 @@ body.layout-pin #sensors .sensor-line .pair input {
 .history-bar { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 10px; }
 .history-bar label { display: grid; gap: 2px; font-size: 12px; }
 .history-bar .hint { align-self: center; }
-.history-help { margin: 0; }
 .history-plot { position: relative; height: 340px; min-height: 240px; border: 1px solid #d5dee8; border-radius: 6px; background: #fff; }
 .history-table-wrap { max-height: 240px; overflow: auto; border: 1px solid #d5dee8; border-radius: 6px; }
 #historyTable { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -872,3 +871,49 @@ body.layout-pin .packet-info .info-chip { flex: 0 0 auto; white-space: nowrap; }
 .mon-cmd .vib-only[hidden],
 .mon-cmd .ultra-only[hidden] { display: none !important; }
 .mon-cmd .ultra-note { grid-column: 1 / -1; margin: 0; }
+
+/* 도움말 '?' 아이콘: 마우스를 올리거나 초점(Tab)을 주면 data-tip 글을 상자로 보인다. &#10;은 줄바꿈. */
+.help-tip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: help;
+  opacity: 0.65;
+  user-select: none;
+  vertical-align: middle;
+}
+.help-tip:hover, .help-tip:focus { opacity: 1; outline: none; }
+.help-tip::after {
+  content: attr(data-tip);
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 50;
+  width: max-content;
+  max-width: min(400px, 90vw);
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #1f2a36;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.55;
+  white-space: pre-line;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.12s;
+}
+.help-tip:hover::after, .help-tip:focus::after { opacity: 1; visibility: visible; }
+/* .up: 창 아래쪽처럼 밑에 자리가 없는 곳에서는 위로 연다. */
+.help-tip.up::after { top: auto; bottom: calc(100% + 6px); }

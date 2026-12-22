@@ -325,7 +325,7 @@ html[data-theme="dark"] input[type="checkbox"]:checked {
   background: #c45c12 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2.6 8.2 6.2 12 13.4 3.8' fill='none' stroke='white' stroke-width='2.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 14px 14px no-repeat !important;
 }
 html[data-theme="dark"] :is(
-  .hint, label, legend, summary, .stats, .formula, .fft-previews p, .file-name,
+  .hint, label, legend, summary, .stats, .formula, .file-name,
   .dash-note, .metric-title, .metric-value, .mac, .mac small, .mac-time, .mac-addr,
   #info, #commandInfo, #csvInfo, #savedConfig, #sensorTypeDesc, #formula, #adxlFftHint,
   #linkStatus.pill.off

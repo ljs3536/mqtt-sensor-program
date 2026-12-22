@@ -10,8 +10,8 @@
         document.documentElement.setAttribute("data-theme", theme);
       })();
     </script>
-    <link rel="stylesheet" href="/static/style.css?v=41" />
-    <link rel="stylesheet" href="/static/theme.css?v=18" />
+    <link rel="stylesheet" href="/static/style.css?v=43" />
+    <link rel="stylesheet" href="/static/theme.css?v=19" />
     <style>
       .settings-table {
         width: 100%;
@@ -333,7 +333,10 @@
       </nav>
       <div data-panel="devices">
         <section class="card">
-          <h2>실시간 자동 추론</h2>
+          <h2>
+            실시간 자동 추론
+            <span class="help-tip" tabindex="0" role="img" aria-label="자동 추론 안내" data-tip="이름이 등록된 초음파 센서만 자동 추론합니다&#10;아래 표에서 전용 모델을 고르지 않으면 기본 모델(default)을 씁니다&#10;기본 모델의 초기 임계치(0.01)는 시작값입니다&#10;현장 데이터를 받은 뒤 진단모델 > 추론 테스트에서 점수를 보고 임계치를 맞추거나,&#10;센서별 정상 데이터로 전용 모델을 만들어 쓰세요">?</span>
+          </h2>
           <div class="auto-infer-bar">
             <label class="check">
               <input type="checkbox" id="autoInferEnabled" />
@@ -358,13 +361,8 @@
             </span>
           </div>
           <p class="hint" id="autoInferNote">
-            이름이 등록된 초음파 센서만 실시간 자동 추론을 수행합니다. 아래
-            표에서 전용 모델을 고르지 않으면 기본 모델(default)로 동작합니다.
-          </p>
-          <p class="hint" style="margin-top: 2px">
-            기본 모델의 초기 임계치(0.01)는 시작값입니다. 현장 데이터를 수신한
-            뒤 <b>진단모델 &gt; 추론 테스트</b>에서 점수를 확인해 임계치를
-            조정하거나, 센서별 정상 데이터로 전용 모델을 생성해 적용하세요.
+            이름이 등록된 센서만 자동 추론합니다. 전용 모델이 없으면 기본 모델을
+            씁니다.
           </p>
         </section>
         <section class="card">
@@ -475,10 +473,8 @@
               </table>
             </div>
             <p class="chart-note">
-              줄을 누르면 오른쪽에 상세가 나옵니다. '기본' 모델은 모든 센서가
-              같이 쓰는 공용 모델입니다. 새 모델은
-              <a href="/model#data">진단모델</a> 화면에서 데이터를 체크해
-              만듭니다.
+              '기본' 모델은 모든 센서 공용입니다. 새 모델은
+              <a href="/model#data">진단모델</a> 화면에서 만듭니다.
             </p>
           </section>
           <section class="card">
@@ -605,9 +601,8 @@
             </button>
           </span>
           <p class="site-edit-help">
-            오른쪽 목록의 센서를 평면도로 끌어 놓고, 아이콘을 끌어 옮깁니다. ×는
-            평면도에서 빼기. 위치는 '배치 저장'을 눌러야 남습니다. 평면도
-            추가·교체·이름·순서·삭제는 바로 반영됩니다.
+            위치는 '배치 저장'을 눌러야 남습니다.
+            <span class="help-tip" tabindex="0" role="img" aria-label="평면도 편집 방법" data-tip="오른쪽 목록의 센서를 평면도로 끌어 놓습니다&#10;아이콘을 끌어 옮깁니다 · ×: 평면도에서 빼기&#10;위치는 '배치 저장'을 눌러야 남습니다&#10;평면도 추가·교체·이름·순서·삭제는 바로 반영됩니다">?</span>
           </p>
         </section>
         <div class="site-layout">
@@ -616,8 +611,7 @@
             <div id="planEmpty" class="site-empty" hidden>
               <p><strong>평면도가 없습니다.</strong></p>
               <p class="hint">
-                '+ 평면도 추가'로 PNG·JPG·WEBP·SVG 이미지(15MB 이하)를 올리세요.
-                층·구역마다 한 장씩 여러 장 둘 수 있습니다.
+                '+ 평면도 추가'로 이미지(PNG·JPG·WEBP·SVG, 15MB 이하)를 올리세요.
               </p>
             </div>
             <div id="planWrap" class="site-plan-wrap" hidden>
@@ -685,9 +679,9 @@
     <script src="/static/chart.umd.min.js"></script>
     <script src="/static/hammer.min.js"></script>
     <script src="/static/chartjs-plugin-zoom.min.js"></script>
-    <script src="/static/graph.js?v=21"></script>
+    <script src="/static/graph.js?v=22"></script>
     <script src="/static/model-manage.js?v=6"></script>
-    <script src="/static/settings.js?v=22"></script>
+    <script src="/static/settings.js?v=23"></script>
     <script src="/static/site.js?v=31"></script>
     <script src="/static/theme.js?v=5"></script>
   </body>

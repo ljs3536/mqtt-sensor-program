@@ -9,7 +9,7 @@
         document.documentElement.setAttribute("data-theme", theme);
       })();
     </script>
-    <link rel="stylesheet" href="/static/style.css?v=33" />
+    <link rel="stylesheet" href="/static/style.css?v=35" />
     <link rel="stylesheet" href="/static/theme.css?v=15" />
     <style>
       .settings-table {
@@ -400,9 +400,8 @@
             </button>
           </span>
           <p class="site-edit-help">
-            오른쪽 목록의 센서를 평면도로 끌어 놓고, 아이콘을 끌어 옮깁니다. ×는
-            평면도에서 빼기. 위치는 '배치 저장'을 눌러야 남습니다. 평면도
-            추가·교체·이름·순서·삭제는 바로 반영됩니다.
+            위치는 '배치 저장'을 눌러야 남습니다.
+            <span class="help-tip" tabindex="0" role="img" aria-label="평면도 편집 방법" data-tip="오른쪽 목록의 센서를 평면도로 끌어 놓습니다&#10;아이콘을 끌어 옮깁니다 · ×: 평면도에서 빼기&#10;위치는 '배치 저장'을 눌러야 남습니다&#10;평면도 추가·교체·이름·순서·삭제는 바로 반영됩니다">?</span>
           </p>
         </section>
         <div class="site-layout">
@@ -411,8 +410,7 @@
             <div id="planEmpty" class="site-empty" hidden>
               <p><strong>평면도가 없습니다.</strong></p>
               <p class="hint">
-                '+ 평면도 추가'로 PNG·JPG·WEBP·SVG 이미지(15MB 이하)를 올리세요.
-                층·구역마다 한 장씩 여러 장 둘 수 있습니다.
+                '+ 평면도 추가'로 이미지(PNG·JPG·WEBP·SVG, 15MB 이하)를 올리세요.
               </p>
             </div>
             <div id="planWrap" class="site-plan-wrap" hidden>
@@ -484,10 +482,8 @@
         <section class="card" id="statProfileCard">
           <h2>통계 계산 기준 <small id="spActive" class="hint"></small></h2>
           <p class="hint">
-            매시간 통계와 센서 현황 경보가 쓰는 기준입니다. 저장하면 새 버전으로
-            남고, 그 기준으로 지금까지 받은 데이터를 다시 계산합니다(계산하는
-            동안에도 수신 저장은 그대로 됩니다). 분석 화면 그래프의 서랍
-            설정과는 따로입니다.
+            매시간 통계·경보 기준입니다. 저장하면 지난 데이터도 다시 계산합니다.
+            <span class="help-tip" tabindex="0" role="img" aria-label="통계 계산 기준 설명" data-tip="저장하면 새 버전으로 남고, 그 기준으로 지금까지 받은 데이터를 다시 계산합니다&#10;계산하는 동안에도 수신 저장은 그대로 됩니다&#10;분석 화면 그래프의 서랍 설정과는 따로입니다&#10;속도 RMS = √(Σ 속도 PSD × Δf), SRSS = √(X² + Y² + Z²)&#10;분석 데이터 저장(ZIP)과 같은 계산입니다">?</span>
           </p>
           <div class="sp-grid">
             <fieldset>
@@ -583,10 +579,6 @@
               <label
                 >평균 목표 구간 <input id="spTarget" type="number" min="1"
               /></label>
-              <p class="hint">
-                속도 RMS = √(Σ 속도 PSD × Δf), SRSS = √(X² + Y² + Z²). 분석
-                데이터 저장(ZIP)과 같은 계산입니다.
-              </p>
             </fieldset>
           </div>
           <div class="row">
@@ -645,12 +637,7 @@
         <section class="card">
           <h2>CSV 데이터 가져오기</h2>
           <p class="hint">
-            수신 CSV 폴더에 쌓인 데이터(MEMS X/Y/Z, PIEZO, 초음파)를 DB에
-            넣습니다. 이미 DB에 있는 패킷(같은 MAC·축·수신 시각)은 건너뛰므로
-            여러 번 눌러도 두 번 들어가지 않습니다. 가져오는 동안에도 센서
-            수신과 저장은 그대로 됩니다. 다 끝나면 위
-            <b>지금 기준으로 다시 계산</b>을 눌러 통계를 만드세요. 가져온
-            데이터는 센서 데이터 분석 화면에서도 열 수 있습니다.
+            수신 CSV 폴더의 데이터를 DB에 넣습니다. 이미 있는 패킷은 건너뜁니다.
           </p>
           <dl class="csv-stats-info">
             <dt>CSV 폴더</dt>
@@ -670,7 +657,7 @@
       </div>
     </main>
     <script src="/static/api.js?v=1"></script>
-    <script src="/static/settings.js?v=17"></script>
+    <script src="/static/settings.js?v=18"></script>
     <script src="/static/stat-profile.js?v=2"></script>
     <script src="/static/site.js?v=23"></script>
     <script src="/static/theme.js?v=4"></script>

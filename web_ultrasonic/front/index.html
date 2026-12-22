@@ -11,8 +11,8 @@
         document.documentElement.setAttribute("data-theme", theme);
       })();
     </script>
-    <link rel="stylesheet" href="/static/style.css?v=41" />
-    <link rel="stylesheet" href="/static/theme.css?v=18" />
+    <link rel="stylesheet" href="/static/style.css?v=43" />
+    <link rel="stylesheet" href="/static/theme.css?v=19" />
   </head>
   <body>
     <header>
@@ -33,7 +33,8 @@
             <label>Broker<input id="host" value="127.0.0.1" /></label>
             <label>Port<input id="port" class="w-port" value="1883" /></label>
             <label
-              >구독 Topic(s)<input id="topic" class="w-topic" value="D/#"
+              ><span>구독 Topic(s) <span class="help-tip" tabindex="0" role="img" aria-label="구독 Topic 안내" data-tip="콤마로 여러 개 지정합니다 (초음파는 D/{MAC})&#10;설정 Topic S/# 는 자동으로 함께 구독합니다&#10;진동 패킷(PIEZO·MEMS)은 받지 않습니다">?</span></span
+              ><input id="topic" class="w-topic" value="D/#"
             /></label>
             <label
               >QoS
@@ -62,14 +63,7 @@
         </div>
         <div class="conn-notes">
           <p id="connInfo" class="hint conn-info"></p>
-          <p class="hint">
-            구독 Topic은 콤마로 여러 개 지정 · 초음파는 D/{MAC} · 설정 Topic S/#
-            는 자동으로 함께 구독 · 진동 패킷(PIEZO·MEMS)은 받지 않습니다
-          </p>
-          <p id="csvInfo" class="hint">
-            CSV 체크 시 연결 중 수신 데이터를 data_csv_web 에 저장합니다(DB에는
-            항상 저장).
-          </p>
+          <p id="csvInfo" class="hint">CSV 체크 시 CSV로도 저장(DB에는 항상 저장)</p>
         </div>
       </section>
 
@@ -86,16 +80,18 @@
               <button type="button" class="secondary" id="clearMacs">
                 선택 해제
               </button>
-              <button type="button" class="secondary" id="resetMacList" title="쓰지 않는 MAC을 목록에서 지웁니다. 저장된 데이터·이름·브로커 retain은 그대로이고, 다음 패킷이 오면 다시 보입니다">
+              <button
+                type="button"
+                class="secondary"
+                id="resetMacList"
+                title="쓰지 않는 MAC을 목록에서 지웁니다. 저장된 데이터·이름·브로커 retain은 그대로이고, 다음 패킷이 오면 다시 보입니다"
+              >
                 목록 비우기
               </button>
             </div>
           </div>
           <div id="macs" class="macs"></div>
-          <p class="hint">
-            MAC을 누르면 그 센서의 스펙트럼을 그리고, 체크한 MAC 전체가 센서 명령
-            대상입니다.
-          </p>
+          <p class="hint">MAC 누르기: 그래프 · 체크: 명령 대상</p>
         </section>
 
         <!--
@@ -154,19 +150,44 @@
           <div class="cmd-section cmd-json">
             <div class="json-head">
               <div class="json-tabs" role="tablist" aria-label="JSON 보기">
-                <button type="button" role="tab" class="json-tab active" data-json-tab="send" aria-selected="true">보낼 JSON</button>
-                <button type="button" role="tab" class="json-tab" data-json-tab="retain" aria-selected="false">현재 retain<i id="retainDot" class="json-dot" hidden></i></button>
+                <button
+                  type="button"
+                  role="tab"
+                  class="json-tab active"
+                  data-json-tab="send"
+                  aria-selected="true"
+                >
+                  보낼 JSON
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  class="json-tab"
+                  data-json-tab="retain"
+                  aria-selected="false"
+                >
+                  현재 retain<i id="retainDot" class="json-dot" hidden></i>
+                </button>
               </div>
               <span id="jsonMeta" class="json-meta"></span>
             </div>
             <div class="json-pane" data-json-pane="send" role="tabpanel">
               <pre id="sendJson" class="json-view"></pre>
-              <div class="json-foot"><span id="sendNote" class="json-note"></span></div>
+              <div class="json-foot">
+                <span id="sendNote" class="json-note"></span>
+              </div>
             </div>
-            <div class="json-pane" data-json-pane="retain" role="tabpanel" hidden>
+            <div
+              class="json-pane"
+              data-json-pane="retain"
+              role="tabpanel"
+              hidden
+            >
               <div id="retainBadge" class="retain-badge" hidden></div>
               <pre id="retainJson" class="json-view"></pre>
-              <div class="json-foot"><span id="retainNote" class="json-note"></span></div>
+              <div class="json-foot">
+                <span id="retainNote" class="json-note"></span>
+              </div>
             </div>
           </div>
           <div class="cmd-section">
@@ -190,12 +211,16 @@
       <section class="card">
         <div class="graph-head">
           <div>
-            <p class="hint">
-              휠: X·Y 확대 · 왼쪽 버튼 유지 + 휠: X축만 · 오른쪽 버튼 유지 + 휠:
-              Y축만 · 왼쪽 드래그: 이동 · 왼쪽 클릭: 값 고정(빈 곳 클릭: 해제) ·
-              오른쪽 클릭: 메뉴
-            </p>
             <div class="row">
+              <!-- 그래프 조작 안내: 마우스를 올리거나 초점을 주면 보인다(style.css .help-tip) -->
+              <span
+                class="help-tip"
+                tabindex="0"
+                role="img"
+                aria-label="그래프 조작 방법"
+                data-tip="휠: X·Y 확대&#10;왼쪽 버튼 누른 채 휠: X축만&#10;오른쪽 버튼 누른 채 휠: Y축만&#10;왼쪽 드래그: 이동&#10;곡선 클릭: 값 고정(빈 곳 클릭: 해제)&#10;오른쪽 클릭: 메뉴"
+                >?</span
+              >
               <label
                 >그래프 장치<select id="device">
                   <option value="">최근 수신</option>
@@ -331,7 +356,6 @@
           </details>
         </div>
       </section>
-
     </main>
 
     <!--
@@ -340,24 +364,37 @@
       - 접으면 제목 줄에 마지막 로그 한 줄을 보인다. 위치·크기·접힘은 브라우저(localStorage)에 기억한다.
     -->
     <section class="card log-float" id="logPanel" aria-label="시스템 로그">
-      <div class="log-float-head" id="logHead" title="끌어서 이동 · 두 번 클릭하면 접기/펴기">
+      <div
+        class="log-float-head"
+        id="logHead"
+        title="끌어서 이동 · 두 번 클릭하면 접기/펴기"
+      >
         <strong>시스템 로그</strong>
         <span class="log-float-last" id="logLast"></span>
         <span class="log-float-tools">
           <button type="button" class="secondary" id="clearLog">지우기</button>
-          <button type="button" class="secondary" id="logToggle" aria-expanded="true">접기</button>
+          <button
+            type="button"
+            class="secondary"
+            id="logToggle"
+            aria-expanded="true"
+          >
+            접기
+          </button>
         </span>
       </div>
       <pre id="log"></pre>
-      <p class="hint log-float-hint">최근 200줄만 남습니다. 더 오래되면 앞줄부터 지워집니다.</p>
+      <p class="hint log-float-hint">
+        최근 200줄만 남습니다. 더 오래되면 앞줄부터 지워집니다.
+      </p>
     </section>
     <script src="/static/chart.umd.min.js"></script>
     <script src="/static/hammer.min.js"></script>
     <script src="/static/chartjs-plugin-zoom.min.js"></script>
     <script src="/static/api.js?v=1"></script>
-    <script src="/static/graph.js?v=21"></script>
+    <script src="/static/graph.js?v=22"></script>
     <script src="/static/theme.js?v=5"></script>
     <script src="/static/ultrasonic-db.js?v=5"></script>
-    <script src="/static/monitor.js?v=40"></script>
+    <script src="/static/monitor.js?v=41"></script>
   </body>
 </html>

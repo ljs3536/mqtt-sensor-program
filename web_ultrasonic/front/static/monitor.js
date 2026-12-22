@@ -260,7 +260,7 @@ function showConnection(data) {
     ? `CONNECTED ${where} | ${data.messages} packets | CSV ${data.csv_enabled ? `${data.csv_saved} / 오류 ${data.csv_errors}` : "끔"}`
     : live ? `연결 시도 중 ${where}` : "DISCONNECTED";
   $("connInfo").textContent = live
-    ? `서버 수신 연결: ${where} · 구독 ${data.topic} (QoS ${data.qos})${origin}. '연결 해제' 전까지는 서버가 다시 켜져도 이 주소로 다시 연결합니다.`
+    ? `서버 수신 연결: ${where} · 구독 ${data.topic} (QoS ${data.qos})${origin}`
     : "연결되어 있지 않습니다. 센서 데이터가 저장되지 않습니다. 칸의 값은 마지막으로 연결했던 주소입니다.";
   if (!live && !savedMqttFilled) fillSavedMqtt();
 }
@@ -493,7 +493,7 @@ function commandTargets() {
 /* ---------------- 센서 명령 ---------------- */
 const ULTRA_NOTES = {
   0: "운영: 60초(1분) 이상 · Rev 2 센서 · 체크한 MAC 전체",
-  1: "데이터 수집: 0초 이상 · 센서가 읽어 가면(데이터 2건) retain 자동 삭제 → 껐다 켜면 기본(운영) · 지금 수집을 끝내려면 MODE 0 · 체크한 MAC 전체",
+  1: "데이터 수집: 0초 이상 · 끝내려면 MODE 0 · 체크한 MAC 전체",  // retain 자동 삭제 이야기는 보낼 때 확인 창에 나온다
 };
 function syncUltrasonic() {
   const mode = $("ultraMode").value;
@@ -542,8 +542,8 @@ async function command(action) {
     const warnings = ["초음파 Rev 2 센서가 맞는지 확인하세요."];
     if (payload.MODE === 1) {
       warnings.push(
-        "MODE 1 retain은 센서가 읽어 가면(이 센서 데이터 2건 수신) 서버가 자동으로 지웁니다.",
-        "지운 뒤에도 지금 켜진 센서는 수집을 계속합니다. 끝내려면 MODE 0을 보내세요(껐다 켜면 기본 운영).",
+        "MODE 1 retain은 이 센서 데이터 2건을 받으면 서버가 지웁니다(센서는 계속 수집).",
+        "수집을 끝내려면 MODE 0을 보내세요.",
       );
     }
     const message = [
@@ -823,9 +823,8 @@ async function refreshOnce() {
   macNames = data.names || {};
   lastState = data;
   showConnection(data);
-  $("csvInfo").textContent = data.csv_dir
-    ? `저장 폴더: ${data.csv_dir}`
-    : "CSV 체크 시 연결 중 수신 데이터를 HEX와 decoded CSV로 저장합니다(DB에는 항상 저장).";
+  // 안내 칸이 없는 화면이어도 상태 갱신이 멈추지 않게 확인하고 쓴다.
+  if ($("csvInfo")) $("csvInfo").textContent = data.csv_dir ? `저장 폴더: ${data.csv_dir}` : "CSV 체크 시 CSV로도 저장(DB에는 항상 저장)";
   const log = $("log");
   // logs가 null이면 지난번과 같은 로그라 서버가 생략한 것이다(그대로 둔다).
   if (Array.isArray(data.logs)) lastLogSeq = data.log_seq;

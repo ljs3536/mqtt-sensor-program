@@ -46,7 +46,7 @@ function showConnection(data) {
   const note = document.querySelector("#connInfo");
   if (note) {
     note.textContent = live
-      ? `서버 수신 연결: ${where} · 구독 ${data.topic} (QoS ${data.qos})${origin}. '연결 해제' 전까지는 서버가 다시 켜져도 이 주소로 다시 연결합니다. 바꾸려면 '연결 해제' 후 다시 연결하세요.`
+      ? `서버 수신 연결: ${where} · 구독 ${data.topic} (QoS ${data.qos})${origin}`
       : "연결되어 있지 않습니다. 센서 데이터가 저장되지 않습니다. 칸의 값은 마지막으로 연결했던 주소입니다.";
   }
   if (!live && !savedMqttFilled) fillSavedMqtt();
@@ -154,7 +154,7 @@ async function refreshOnce(reuse) {
   showConnection(data);
   csvInfo.textContent = data.csv_dir
     ? `저장 폴더: ${data.csv_dir}`
-    : "CSV 체크 시 연결 중 수신 데이터를 바로 저장합니다. HEX와 decoded CSV를 저장 폴더에 나눕니다.";
+    : "CSV 체크 시 CSV로도 저장(DB에는 항상 저장)";
   // 로그: 글이 바뀔 때만 넣는다. 맨 아래(32px 안)를 보고 있었을 때만 맨 아래로 내린다(위로 올려 읽는 중이면 그대로).
   const logBox = document.querySelector("#log");
   const nextLog = (data.logs || []).join("\n");

@@ -20,7 +20,9 @@
 <div id="historyModal" class="history-modal" hidden>
   <div class="history-card" role="dialog" aria-modal="true" aria-labelledby="historyTitle">
     <div class="history-head">
-      <h2 id="historyTitle">ADXL X/Y/Z 속도 RMS 시간 이력 (수신 시각)</h2>
+      <h2><span id="historyTitle">ADXL X/Y/Z 속도 RMS 시간 이력 (수신 시각)</span>
+        <!-- 계산 방법: 종류(PIEZO/ADXL)에 따라 velocity-history.js가 data-tip을 바꾼다 -->
+        <span class="help-tip" id="historyHelp" tabindex="0" role="img" aria-label="계산 방법" data-tip="">?</span></h2>
       <button type="button" class="secondary" id="historyClose">닫기</button>
     </div>
     <div class="history-bar">
@@ -43,10 +45,6 @@
       <label class="check"><input type="checkbox" id="historyShowZ" /><span>표시</span></label>
       <span class="hint">기본: 모두 숨김 | SRSS 한계값과 독립</span>
     </fieldset>
-    <p class="field-note history-help" id="historyHelp">
-      세트마다 PSD를 따로 구해(세트끼리 평균하지 않음) vRMS = √(Σ Pv×Δf), SRSS = √(X²+Y²+Z²).
-      PSD 구간 N·Overlap·목표 구간과 MEMS 창·필터·보정은 서랍 값을 씁니다. 표의 줄을 누르면 그 세트로 이동합니다.
-    </p>
     <div class="history-plot"><canvas id="historyChart"></canvas></div>
     <div class="history-table-wrap">
       <table id="historyTable">

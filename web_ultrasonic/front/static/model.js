@@ -218,6 +218,7 @@ function bindLayout(tab, panel, charts, buttonHost) {
 function PacketList(p, opts) {
   const el = (name) => $(p + name);
   // seq: 조회 순번. 센서·조건을 빠르게 바꿨을 때 늦게 온 이전 조회의 목록은 버린다.
+  // activeId: 화면에 보이는 줄(그래프 대상). checked: 체크한 줄. 둘은 따로다.
   const list = { rows: [], page: 1, checked: new Map(), activeId: null, resultIds: [], total: 0, seq: 0 };
   const sensor = () => el("Sensor").value;
   list.sensor = sensor;
@@ -278,7 +279,7 @@ function PacketList(p, opts) {
     el("Count").textContent = `총 ${data.total}건`;
     render();
     renderPages(el("Pages"), data.page, data.pages, list.search);
-    if (!list.activeId && data.rows.length) list.activate(data.rows[0].id);
+    if (!list.activeId && data.rows.length) list.activate(data.rows[0].id); // 그래프 미리보기용 자동 선택
   };
   function render() {
     if (!list.rows.length) {
@@ -337,6 +338,7 @@ function PacketList(p, opts) {
   });
   list.clear = () => { list.checked.clear(); render(); changed(); };
   list.setChecked = (pairs) => { list.checked = new Map(pairs); render(); changed(); };
+  /** 줄을 화면에 보인다(그래프 대상). 체크와는 별개라 '데이터 추론' 대상이 되지 않는다. */
   list.activate = (id) => {
     list.activeId = id;
     el("Body").querySelectorAll("tr[data-id]").forEach((tr) => tr.classList.toggle("active", Number(tr.dataset.id) === id));
@@ -659,7 +661,9 @@ function finishTrain(m, message) {
     $("trainDone").hidden = false;
     $("trainDone").innerHTML = `<b>'${esc(m.name)}'</b> 생성 완료 (${fmtSec(m.train_seconds)}${m.train_estimate ? `, 예상 ${fmtSec(m.train_estimate)}` : ""})<br>` +
       // AI 서버는 학습에 안 쓴 검증 데이터의 점수로 임계치를 정한다.
-      `학습 ${(m.params || {}).train_count}건 · 검증 ${(m.params || {}).val_count}건 · 검증 점수 최소 ${fmt(m.score_min)} · 평균 ${fmt(m.score_mean)} · 최대 ${fmt(m.score_max)}<br>임계치 ${fmt(m.threshold)} (검증 점수 기준: 최댓값×1.3, 평균+6σ, 99.9% 지점×1.3 중 큰 값)`;
+      `학습 ${(m.params || {}).train_count}건 · 검증 ${(m.params || {}).val_count}건 · 검증 점수 최소 ${fmt(m.score_min)} · 평균 ${fmt(m.score_mean)} · 최대 ${fmt(m.score_max)}<br>` +
+      // 계산식은 길어서 마우스를 올리면(title) 보인다.
+      `<span title="검증 점수 기준: 최댓값×1.3, 평균+6σ, 99.9% 지점×1.3 중 큰 값">임계치 ${fmt(m.threshold)}</span>`;
     $("trainFoot").hidden = true;
     $("trainAfter").hidden = false;
     $("modelName").value = "";
@@ -752,7 +756,7 @@ const tList = PacketList("t", {
       <td>${test ? verdictHtml(r.t_anomaly) : '<span class="chart-note">-</span>'}</td>`;
   },
   onActivate: () => { drawTest(); syncTestButton(); },
-  // '데이터 추론 (N건)'의 N = 체크 수(없으면 누른 1건). 부품이 체크 수를 먼저 쓰고 여기서 덮어쓴다.
+  // '데이터 추론 (N건)'의 N = 체크 수. 줄을 눌러 화면에 보이는 것만으로는 세지 않는다.
   onChange: () => syncTestButton(),
   // 센서를 바꾸면 이전 센서의 테스트 그래프·판정 결과를 비운다(새 센서에 데이터가 없으면 계속 남았다).
   onSensor: () => { clearTestResult(); drawTest(); loadTestModels(); return true; },
@@ -878,21 +882,22 @@ async function afterTest() {
   await Promise.all([tList.search(tList.page), loadHistory(1)]);
 }
 
-/** '데이터 추론' 대상: 체크한 데이터가 있으면 그것 전부, 없으면 목록에서 누른 1건. */
+/**
+ * '데이터 추론' 대상 = 체크한 데이터만.
+ * 줄을 눌러 활성화(화면에 그래프로 보임)한 것은 대상이 아니다. 체크가 없으면 0건이고 버튼이 잠긴다.
+ */
 function testTargets() {
-  const ids = [...tList.checked.keys()];
-  if (ids.length) return ids;
-  return tList.activeId ? [tList.activeId] : [];
+  return [...tList.checked.keys()];
 }
 /**
  * '데이터 추론' 버튼과 추론 중 바꿀 수 없는 선택 상자를 지금 상태에 맞춘다(체크·줄 클릭·모델 목록 조회·추론 시작/끝마다).
  * - 건수 = 지금 대상 수
- * - 잠금 = 추론 중이거나, 모델 목록을 읽는 중이거나, 모델 목록 읽기에 실패했을 때
+ * - 잠금 = 추론 중이거나, 모델 목록을 읽는 중이거나, 모델 목록 읽기에 실패했거나, 대상이 0건일 때
  * - 추론 실행 중(app.testing)에는 센서·모델·이력 필터·이력 삭제를 잠가 중간에 대상이 바뀌어 화면이 꼬이지 않게 막는다.
  */
 function syncTestButton() {
   $("tChecked").textContent = testTargets().length;
-  $("testRun").disabled = app.testing || app.testModelsLoading || !!app.testModelsError;
+  $("testRun").disabled = app.testing || app.testModelsLoading || !!app.testModelsError || !testTargets().length;
   ["tSensor", "testModel", "histModel", "histAnomaly"].forEach((id) => {
     if ($(id)) $(id).disabled = app.testing;
   });
@@ -903,7 +908,7 @@ $("testRun").onclick = async () => {
   const modelId = testModelOrAlert();
   if (!modelId) return;
   const ids = testTargets();
-  if (!ids.length) return alert("목록에서 데이터를 하나 누르거나 체크하세요(머리 체크박스 = 조회 결과 전체).");
+  if (!ids.length) return alert("추론할 데이터를 체크하세요(머리 체크박스 = 조회 결과 전체).");
   if (ids.length === 1) return runSingle(modelId, ids[0]);
   return runBatch(modelId, ids);
 };
