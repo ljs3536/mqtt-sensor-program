@@ -30,6 +30,9 @@ class ReplayService:
         self.templates = {}
         self.index = {"PIEZO": 0, "ADXL": 0, "초음파": 0}
         self.paths = {}
+        # 종류마다 데이터를 새로 열 때마다 1씩 오르는 번호. 미리보기에 실어 보내, 화면이 자기가 연 데이터인지 확인한다
+        # (분석 두 화면과 여러 브라우저가 이 메모리를 함께 쓴다. 같은 파일 이름이어도 번호는 다르다).
+        self.load_no = {}
         self.logs = deque(maxlen=200)
         self.sent = 0
         self.acked = 0
@@ -87,6 +90,7 @@ class ReplayService:
             self.templates[sensor] = items
             self.index[sensor] = 0
             self.paths[sensor] = label or Path(path).name
+            self.load_no[sensor] = self.load_no.get(sensor, 0) + 1
             self.log(f"[{sensor}] {len(items)}개 패킷 로드")
             if report and report["warnings"]:
                 self.log(f"[{sensor}] 앞부분만 표시 {report['recovered']}개(송신 제외), 건너뛴 행 {report['excluded']}개")
@@ -109,6 +113,7 @@ class ReplayService:
             self.templates["ADXL"] = items
             self.index["ADXL"] = 0
             self.paths["ADXL"] = "XYZ CSV"
+            self.load_no["ADXL"] = self.load_no.get("ADXL", 0) + 1
             self.log(
                 f"[ADXL 묶음: {report.get('grouping', 'seq')}] {len(items)}세트, 불완전 {report['partial']}세트, "
                 f"제외 {report.get('excluded_sets', 0)}세트 | "
@@ -133,9 +138,14 @@ class ReplayService:
             self.index[sensor] = index
             packet = data[index]
             packets = data
+            source = self.paths.get(sensor, "")
+            load_no = self.load_no.get(sensor, 0)
         curves = analysis.generator_curves(sensor, packet, packets, index, self.view_options)
         packed = _pack_curves(curves)
         packed.update({"sensor": sensor, "index": index + 1, "count": len(data), "time": _packet_time(packet)})
+        # 어디서 연 데이터인지('DB {MAC}' 또는 파일 이름). 센서 데이터 분석이 고른 MAC과 같은지 확인할 때 쓴다(db.js).
+        packed["source"] = source
+        packed["load_no"] = load_no
         return packed
 
     def velocity_history(self, start=None, count=None, options=None, sensor="ADXL"):

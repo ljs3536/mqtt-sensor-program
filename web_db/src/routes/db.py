@@ -205,6 +205,7 @@ def db_load(body: DbLoad):
         replay.templates[sensor] = items
         replay.index[sensor] = 0
         replay.paths[sensor] = f"DB {mac}"
+        replay.load_no[sensor] = replay.load_no.get(sensor, 0) + 1  # 미리보기의 load_no(replay.py 설명)
         replay.log(f"[{sensor}] SQLite {mac} {len(items)}개 로드")
     try:
         preview = replay.preview(sensor, 0)

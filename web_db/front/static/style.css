@@ -840,6 +840,8 @@ body.layout-pin .nav-row { display: flex; flex-wrap: wrap; align-items: center; 
 body.layout-pin .axis-bar .axis-num { width: 78px; }
 body.layout-pin .packet-bar #index { width: 70px; }
 body.layout-pin .packet-info { margin-bottom: 4px; gap: 4px; }
+/* 센서 데이터 분석: 조회 전에는 잠기는 버튼(db.js dbNeedsData) */
+body.layout-pin button:disabled { opacity: 0.45; cursor: not-allowed; }
 body.layout-pin .info-chip { padding: 2px 9px; }
 body.layout-pin .formula-fold { margin-bottom: 4px; }
 body.layout-pin .studio-charts .chart-card { padding: 4px 8px 6px; }

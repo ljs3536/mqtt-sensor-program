@@ -241,10 +241,44 @@ function showPsd(preview) {
   document.getElementById("psdSteps").textContent = psd.error ? "PSD 오류: " + psd.error : psd.steps || "";
 }
 
+// 연 데이터가 있어야 쓸 수 있는 버튼. 비어 있을 때 누르면 서버에 남은 다른 데이터로 동작하므로 잠근다(db.js·csv-view.js).
+const dataButtons = ["prev", "next", "go", "fftCheck", "velocityHistory", "applySrssLimit", "start"];
+
+/** dataButtons를 잠그거나 푼다. */
+function lockDataButtons(locked) {
+  dataButtons.forEach((id) => {
+    const button = document.getElementById(id);
+    if (button) button.disabled = locked;
+  });
+}
+
+/** 그래프와 패킷 정보를 비운다. message는 정보 줄에 보일 안내('선택하세요'가 있어야 loadedWave가 '없음'으로 본다). */
+function clearDraw(message) {
+  const infoBox = document.querySelector("#packetInfo") || document.querySelector("#position");
+  if (infoBox) infoBox.textContent = message;
+  document.querySelector("#index").value = 1;
+  ["formula", "piezoWindowFactor", "adxlWindowFactor"].forEach((id) => {
+    const box = document.getElementById(id);
+    if (box) box.textContent = "";
+  });
+  const label = document.getElementById("packetLabel");
+  if (label) label.textContent = "- / -";
+  const check = document.getElementById("fftCheckBox");
+  if (check) check.hidden = true;
+  showPsd(null);
+  window._srssDevice = ""; // SRSS 한계를 이전 MAC에 저장하지 않게 하고, 다음 조회 때 그 MAC의 값을 다시 채운다
+  [rawChart, fftChart].forEach((target) => {
+    target.data.datasets = [];
+    loosen(target);
+    target.update();
+  });
+}
+
 /** 서버 미리보기를 RAW와 FFT 차트에 그린다. 초음파 스펙트럼은 RAW 칸에만 둔다. */
 function draw(preview) {
   const infoBox = document.querySelector("#packetInfo") || document.querySelector("#position");
   const bits = [];
+  if (preview.target) bits.push(preview.target); // 센서 데이터 분석: 조회한 센서 이름 · MAC
   if (preview.sensor) bits.push(preview.sensor);
   if (preview.index && preview.count) bits.push(`${preview.index} / ${preview.count}`);
   // 그 패킷(ADXL은 세트 시작)의 수신 시각. DB·CSV에 시각이 없으면 빠진다(2026-11-23).

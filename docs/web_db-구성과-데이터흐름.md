@@ -94,6 +94,7 @@
 | `theme.js` | White / Gray / Dark. 나중에 만드는 차트는 `SensorTheme.watch`로 붙인다 |
 | `monitor-draw.js` | 수신 화면 그래프 옵션과 곡선 그리기, 명령 대상 MAC 정리(`normalizeManualMac`) |
 | `monitor-api.js` | `/api/monitor/state`, 명령, `/api/monitor/view`, 보내기 전 확인 창 |
+| `csv-view.js` | 데이터 분석 CSV: 이 화면에서 연 파일만 그리기(탭 전환 시 비움, 불러오기 번호 확인) |
 | `monitor-json.js` | 센서 명령의 '보낼 JSON / 현재 retain' 탭 |
 | `monitor.js` | 수신 화면 버튼 연결. MQTT 연결 중 **탭이 보일 때만** 1초마다 상태를 읽는다 |
 | `monitor-db.js` | 표시 이름 읽기·저장 |
