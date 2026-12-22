@@ -55,7 +55,6 @@ function describeStats(stats) {
  * 탭을 바꾸면 서버에 다시 묻지 않고 받아 둔 목록으로 다시 그린다.
  */
 let dbDevices = [];
-let dbListNote = "";
 const DB_KIND = { PIEZO: "PIEZO", ADXL: "ADXL", 초음파: "ULTRASONIC" };
 
 async function loadDbMacs() {
@@ -72,10 +71,6 @@ function fillDbMacs() {
   const received = dbDevices.filter((item) => kind in (item.kind_view || {}));
   const named = received.filter((item) => String(item.display_name || "").trim());
   const data = named.filter((item) => Number(item.visible) === 1 && Number(item.kind_view[kind]) === 1);
-  const left = [];
-  if (received.length > named.length) left.push(`이름 없음 ${received.length - named.length}`);
-  if (named.length > data.length) left.push(`숨김 ${named.length - data.length}`);
-  dbListNote = `이 종류 센서 ${data.length}대` + (left.length ? ` (제외: ${left.join(", ")} → 설정 > 장치)` : "");
   dbMac.innerHTML = "";
   if (!data.length) dbMac.innerHTML = '<option value="">이 종류의 센서 없음</option>';
   data.forEach((item) => {
@@ -88,7 +83,7 @@ function fillDbMacs() {
   });
   if (data.some((item) => item.mac === current)) dbMac.value = current;
   if (dbMac.value !== current) clearDbGraph();
-  if (!dbShown) dbStatus.textContent = dbListNote;
+  if (!dbShown) dbStatus.textContent = "";
 }
 
 // 탭을 바꾸면 그 종류의 목록으로 바꾸고 그래프를 비운다.
@@ -136,7 +131,7 @@ async function showDbStats() {
     dbStatus.textContent = data.detail || "통계 조회 실패";
     return;
   }
-  dbStatus.textContent = `${dbListNote} | ${describeStats(data)}`;
+  dbStatus.textContent = describeStats(data);
 }
 
 document.querySelector("#dbReload").onclick = () => {
@@ -149,7 +144,7 @@ document.querySelector("#dbReload").onclick = () => {
 
 dbMac.onchange = () => {
   clearDbGraph();
-  dbStatus.textContent = dbListNote;
+  dbStatus.textContent = "";
   showDbStats().catch((error) => {
     dbStatus.textContent = error.message;
   });

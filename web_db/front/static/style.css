@@ -277,6 +277,8 @@ pre.short { height: 72px; }
 .csv-toggle { min-height: 34px; }
 .conn-notes { display: flex; flex-wrap: wrap; gap: 0 18px; margin-top: 6px; }
 .conn-notes .hint { margin: 0; }
+/* #csvInfo 기본 위 여백(6px)이 여기서는 옆 줄과 높이를 어긋나게 한다 → 한 줄로 나란히 둘 때는 없앤다. */
+.conn-notes #csvInfo { margin: 0; }
 /* 연결 상태: 점 + 글자. 연결 중이면 점이 천천히 깜빡여 수신 중임을 알린다. */
 #linkStatus { height: 34px; padding: 0 14px; font-size: 12px; gap: 8px; border: 1px solid transparent; }
 #linkStatus::before {
@@ -567,6 +569,11 @@ body.layout-pin .studio-settings button,
 body.layout-pin .studio-settings .check span {
   white-space: nowrap;
 }
+/* 서랍 체크 글자는 높이 34px 칸이라, 글자를 칸 세로 가운데에 둬야 체크박스와 높이가 맞는다(전에는 칸 위쪽에 붙어 8px 높았다). */
+body.layout-pin .studio-settings .check span {
+  display: inline-flex;
+  align-items: center;
+}
 body.layout-pin .packet-info {
   display: flex;
   flex-wrap: wrap;
@@ -730,6 +737,10 @@ body.layout-pin #sensors .sensor-line .pair input {
   background: #f6f9fc;
 }
 .psd-box .field-note { margin: 0; line-height: 1.4; }
+/* PSD 켜기 체크와 '?' 안내 아이콘을 한 줄에 둔다. */
+.psd-head { display: flex; align-items: center; gap: 6px; }
+/* 서랍은 좁은 스크롤 영역이라 안내 상자가 잘린다 → 폭을 줄이고 아이콘 가운데 기준으로 연다. */
+.studio-settings .help-tip::after { max-width: 230px; left: 50%; transform: translateX(-50%); }
 /* 그래프 위 PSD 결과 칸. PSD가 켜져 있을 때만 보인다. */
 .psd-result {
   border: 1px solid #c5d0dc;
@@ -917,3 +928,6 @@ body.layout-pin .packet-info .info-chip { flex: 0 0 auto; white-space: nowrap; }
 .help-tip:hover::after, .help-tip:focus::after { opacity: 1; visibility: visible; }
 /* .up: 창 아래쪽처럼 밑에 자리가 없는 곳에서는 위로 연다. */
 .help-tip.up::after { top: auto; bottom: calc(100% + 6px); }
+/* 아래 맞춤 줄(.row, align-items: end)에서는 입력칸(34px) 가운데 높이에 둔다. 제목 글자 옆에서는 글자 가운데에 맞춘다. */
+.row > .help-tip { margin-bottom: 8px; }
+h2 > .help-tip { top: -2px; }

@@ -10,7 +10,7 @@
         document.documentElement.setAttribute("data-theme", theme);
       })();
     </script>
-    <link rel="stylesheet" href="/static/style.css?v=43" />
+    <link rel="stylesheet" href="/static/style.css?v=45" />
     <link rel="stylesheet" href="/static/theme.css?v=19" />
     <style>
       .settings-table {
@@ -27,10 +27,12 @@
       .settings-table input.w-name {
         width: 220px;
       }
-      /* 저장 안내 줄: 글이 바뀌어도 아래 표가 밀리지 않게 두 줄 높이를 잡아 둔다(표시 체크를 연달아 누를 때 빗나감 방지) */
+      /* 저장 안내 줄: '추가' 버튼 오른쪽 빈자리에 둔다. 줄 높이(입력칸+이름표)가 두 줄 글을 담으므로
+         글이 바뀌어도 아래 표가 밀리지 않는다(표시 체크를 연달아 누를 때 빗나감 방지). 빈 칸이 표 위 공간을 차지하지 않는다. */
       #settingsNote {
-        min-height: 2.9em;
-        margin: 4px 0;
+        flex: 1 1 260px;
+        align-self: center;
+        margin: 0;
       }
       .settings-table td.settings-show {
         text-align: center;
@@ -377,8 +379,8 @@
                 maxlength="100"
             /></label>
             <button type="button" id="addDevice">추가</button>
+            <p class="hint" id="settingsNote"></p>
           </div>
-          <p class="hint" id="settingsNote"></p>
           <table class="settings-table">
             <thead>
               <tr>

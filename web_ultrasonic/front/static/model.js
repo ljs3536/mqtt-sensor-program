@@ -824,9 +824,9 @@ $("testModel").addEventListener("change", () => {
   tList.search(tList.page);
   loadHistory(1);
 });
-/** 판정 결과·상태 줄을 비운다(센서를 바꿀 때). */
+/** 판정 결과·상태 줄을 비운다(센서를 바꿀 때). 빈 테두리만 남지 않게 처음 화면의 안내 문장으로 돌린다. */
 function clearTestResult() {
-  $("testResult").innerHTML = "";
+  $("testResult").innerHTML = `<span class="chart-note">추론할 데이터를 체크한 뒤 '데이터 추론'을 누르세요.</span>`;
   setLine($("testStatus"), "");
 }
 /** 추론 테스트 그래프 2장(위 FFT 크기 M = 모델 입력, 아래 추정 dB SPL). */

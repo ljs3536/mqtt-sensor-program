@@ -277,6 +277,8 @@ pre.short { height: 72px; }
 .csv-toggle { min-height: 34px; }
 .conn-notes { display: flex; flex-wrap: wrap; gap: 0 18px; margin-top: 6px; }
 .conn-notes .hint { margin: 0; }
+/* #csvInfo 기본 위 여백(6px)이 여기서는 옆 줄과 높이를 어긋나게 한다 → 한 줄로 나란히 둘 때는 없앤다. */
+.conn-notes #csvInfo { margin: 0; }
 /* 연결 상태: 점 + 글자. 연결 중이면 점이 천천히 깜빡여 수신 중임을 알린다. */
 #linkStatus { height: 34px; padding: 0 14px; font-size: 12px; gap: 8px; border: 1px solid transparent; }
 #linkStatus::before {
@@ -1108,3 +1110,6 @@ body:has(.log-float) main { padding-bottom: 80px; }
 .help-tip:hover::after, .help-tip:focus::after { opacity: 1; visibility: visible; }
 /* .up: 창 아래쪽처럼 밑에 자리가 없는 곳에서는 위로 연다. */
 .help-tip.up::after { top: auto; bottom: calc(100% + 6px); }
+/* 아래 맞춤 줄(.row, align-items: end)에서는 입력칸(34px) 가운데 높이에 둔다. 제목 글자 옆에서는 글자 가운데에 맞춘다. */
+.row > .help-tip { margin-bottom: 8px; }
+h2 > .help-tip { top: -2px; }

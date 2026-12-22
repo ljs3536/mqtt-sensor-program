@@ -94,9 +94,13 @@
                 패킷 범위로만 쓴다(꺼져 있으면 선택 패킷 하나). 계산은 서버 graph_psd.py.
               -->
         <div class="psd-box">
-          <label class="check"
-            ><input id="psdOn" type="checkbox" /><span>PSD (Welch)</span></label
-          >
+          <!-- 계산 예시·평균 범위 설명은 '?' 아이콘(마우스를 올리면 보임) -->
+          <div class="psd-head">
+            <label class="check"
+              ><input id="psdOn" type="checkbox" /><span>PSD (Welch)</span></label
+            >
+            <span class="help-tip" tabindex="0" role="img" aria-label="PSD 설정 안내" data-tip="예: N=8192, 구간=512, Overlap=50%&#10;→ 패킷당 31구간 중 목표 30구간 사용&#10;PSD일 때 FFT 평균·평균 개수는&#10;PSD에 넣을 패킷 범위입니다">?</span>
+          </div>
           <div class="pair">
             <label
               >PSD 구간 N
@@ -127,11 +131,6 @@
               value="30"
               inputmode="numeric"
           /></label>
-          <p class="field-note">
-            예: N=8192, 구간=512, Overlap=50% → 패킷당 31구간 중 목표 30구간
-            사용. PSD일 때 'FFT 평균 (Linear Averaging)'과 평균 개수는 PSD에
-            넣을 패킷 범위입니다.
-          </p>
           <!-- MEMS: X/Y/Z 세트마다, PIEZO: 패킷마다 PSD로 속도 RMS를 구해 수신 시각 순서로 그린다(velocity-history.js).
                글자는 지금 센서에 맞춰 바뀌고, 초음파면 숨는다. -->
           <button type="button" class="secondary" id="velocityHistory">
